@@ -1,0 +1,28 @@
+@model EmailSettingsInput
+@{ ViewData["Title"]="Email alerts"; var status=(EmailAlertConfiguration)ViewBag.Status; }
+<div class="page-heading"><div><span class="eyebrow">CONFIGURATION / NOTIFICATIONS</span><h1>Email alerts</h1><p>Get notified when a condition opens, becomes critical, or recovers.</p></div><a class="btn btn-outline-primary" asp-controller="Monitoring" asp-action="Alerts">View alerts</a></div>
+<div class="settings-grid">
+<section class="panel-card">
+<div class="panel-card-heading"><div><h2>SMTP connection</h2><p>Connect your email provider or internal mail relay.</p></div><span class="status-pill">@(status.Enabled ? "Enabled" : "Disabled")</span></div>
+<form asp-action="Save" method="post" autocomplete="off">
+<div asp-validation-summary="All" class="text-danger"></div>
+<div class="form-check form-switch mb-4"><input class="form-check-input" asp-for="Enabled"/><label class="form-check-label" asp-for="Enabled">Enable email alerts</label></div>
+<div class="row g-3">
+<div class="col-md-8"><label class="form-label" asp-for="Host">SMTP host</label><input class="form-control" asp-for="Host" placeholder="smtp.example.com"/></div>
+<div class="col-md-4"><label class="form-label" asp-for="Port">Port</label><input class="form-control" asp-for="Port"/></div>
+<div class="col-12"><div class="form-check"><input class="form-check-input" asp-for="UseStartTls"/><label class="form-check-label" asp-for="UseStartTls">Require STARTTLS encryption</label></div><div class="form-text">Usually port 587. Implicit TLS on port 465 is not supported. Disable only for a trusted local relay.</div></div>
+<div class="col-md-6"><label class="form-label" asp-for="Username">Username</label><input class="form-control" asp-for="Username" autocomplete="off"/></div>
+<div class="col-md-6"><label class="form-label" asp-for="Password">Password / app password</label><input class="form-control" asp-for="Password" autocomplete="new-password"/><div class="form-text">@(status.ProtectedPassword is null ? "No password stored." : "Password stored securely. Leave blank to keep it.")</div></div>
+<div class="col-12"><div class="form-check"><input class="form-check-input" asp-for="ClearPassword"/><label class="form-check-label" asp-for="ClearPassword">Remove the saved password</label></div></div>
+<div class="col-12"><label class="form-label" asp-for="FromAddress">Sender address</label><input class="form-control" asp-for="FromAddress" placeholder="alerts@example.com"/></div>
+<div class="col-12"><label class="form-label" asp-for="Recipients">Recipients</label><textarea class="form-control" asp-for="Recipients" rows="2" placeholder="operations@example.com, admin@example.com"></textarea><div class="form-text">Up to 20 addresses, separated by commas.</div></div>
+</div>
+<hr class="my-4"/><h2 class="mb-3">Delivery preferences</h2>
+<div class="form-check mb-2"><input class="form-check-input" asp-for="CriticalOnly"/><label class="form-check-label" asp-for="CriticalOnly">Only critical alerts</label></div>
+<div class="form-check mb-4"><input class="form-check-input" asp-for="SendRecovery"/><label class="form-check-label" asp-for="SendRecovery">Send recovery notifications</label></div>
+<button class="btn btn-primary">Save configuration</button>
+</form></section>
+<aside class="settings-aside"><section class="panel-card"><h2>Delivery status</h2><div class="detail-row"><span>Last attempt</span><strong>@(status.LastAttemptAt?.ToLocalTime().ToString("g") ?? "Never")</strong></div><div class="detail-row"><span>Last accepted</span><strong>@(status.LastSentAt?.ToLocalTime().ToString("g") ?? "Never")</strong></div>
+@if(status.LastError is not null){<div class="alert alert-warning mt-3">@status.LastError</div>}
+<p class="small text-secondary mt-3">Test the saved settings before enabling alerts. This sends to all configured recipients.</p><form asp-action="Test" method="post"><button class="btn btn-outline-primary" disabled="@(status.Id == 0)">Send test email</button></form></section>
+<section class="panel-card"><h2>Less noise. Clear signals.</h2><p class="text-secondary small mt-3">Each new alert and recovery is sent once after successful delivery. Failed delivery retries after five minutes. A crash after SMTP acceptance can cause a duplicate.</p><p class="text-secondary small">Enabling delivery starts with new events; it does not email historical alerts.</p></section></aside></div>

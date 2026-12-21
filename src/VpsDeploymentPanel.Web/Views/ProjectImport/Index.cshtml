@@ -1,0 +1,6 @@
+@{ ViewData["Title"]="Import project configuration"; }
+<div class="page-heading"><div><span class="eyebrow">PROJECTS / IMPORT</span><h1>Import configuration</h1><p>Bring projects into this panel from an exported configuration file.</p></div><a asp-controller="Projects" asp-action="Index" class="btn btn-outline-secondary">Back to projects</a></div>
+<section class="panel-card recovery-review"><h2>Choose a configuration export</h2><p class="text-secondary mt-3">Upload the JSON from Export configuration on the projects list or an individual project. Files can contain up to 50 projects and must be smaller than 1 MB.</p>
+<div asp-validation-summary="All" class="text-danger mb-3"></div>
+<form asp-action="Preview" method="post" enctype="multipart/form-data"><label for="configuration" class="form-label">Configuration JSON</label><input id="configuration" name="configuration" class="form-control" type="file" accept=".json,application/json" required/><button class="btn btn-primary mt-3">Validate &amp; preview</button></form>
+<div class="info-strip mt-4">Import creates new projects. Existing projects are never overwritten. Project identifiers and FTP credentials are generated anew. Environment secrets, deployment history and certificates are not included in configuration exports. Add environment variables after importing.</div></section>

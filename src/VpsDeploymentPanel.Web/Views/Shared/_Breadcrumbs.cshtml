@@ -1,0 +1,22 @@
+@{
+    var controller = ViewContext.RouteData.Values["controller"]?.ToString();
+    var action = ViewContext.RouteData.Values["action"]?.ToString();
+    var title = ViewData["Title"]?.ToString() ?? action ?? "Workspace";
+    var section = controller switch { "ProjectImport" => "Projects", "Backups" => "Backup & recovery", "Notifications" => "Email alerts", _ => controller };
+    var sectionController = controller == "ProjectImport" ? "Projects" : controller;
+    var sectionAction = controller == "Monitoring" ? "System" : "Index";
+    var showSection = controller != "Home" && !string.IsNullOrEmpty(section) && (action != sectionAction || controller == "ProjectImport");
+}
+@if (controller != "Home" || action != "Index")
+{
+    <nav class="workspace-breadcrumbs" aria-label="Breadcrumb">
+        <ol>
+            <li><a asp-controller="Home" asp-action="Index" aria-label="Workspace overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3z M9 20v-7h6v7" /></svg><span>Overview</span></a></li>
+            @if (showSection)
+            {
+                <li><a asp-controller="@sectionController" asp-action="@sectionAction">@(section)</a></li>
+            }
+            <li aria-current="page"><span>@title</span></li>
+        </ol>
+    </nav>
+}

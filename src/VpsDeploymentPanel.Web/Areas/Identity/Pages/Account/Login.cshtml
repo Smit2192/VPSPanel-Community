@@ -1,0 +1,68 @@
+@page "/Login"
+@model VpsDeploymentPanel.Web.Areas.Identity.Pages.Account.LoginModel
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+@{
+    Layout = "/Areas/Identity/Pages/Account/_LoginLayout.cshtml";
+    ViewData["Title"] = "Sign in";
+}
+
+<div class="login-frame">
+    <aside class="login-story" aria-label="About VPS Panel">
+        <a class="login-brand" href="~/" aria-label="VPS Panel home">
+            <span class="login-brand-icon" aria-hidden="true">V</span>
+            <span>VPS <span class="login-brand-light">PANEL</span></span>
+        </a>
+
+        <div class="login-story-main">
+            <span class="login-eyebrow">YOUR SERVER WORKSPACE</span>
+            <h2>Everything in place for your next deployment.</h2>
+            <p>Manage projects, follow server health, and keep recovery tools close at hand.</p>
+            <div class="login-story-visual" aria-hidden="true">
+                <span class="login-visual-node"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h7l2-3h9v16H3z" /></svg></span>
+                <span class="login-visual-line"></span>
+                <span class="login-visual-node"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4" /></svg></span>
+                <span class="login-visual-line"></span>
+                <span class="login-visual-node"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg></span>
+            </div>
+            <div class="login-visual-labels" aria-hidden="true"><span>Projects</span><span>Deployments</span><span>Monitoring</span></div>
+        </div>
+
+        <p class="login-story-footer">A focused place to run your VPS.</p>
+    </aside>
+
+    <section class="login-card" aria-labelledby="login-title">
+        <div class="login-card-head">
+            <span class="login-eyebrow">WELCOME BACK</span>
+            <h1 id="login-title">Sign in to VPS Panel</h1>
+            <p class="login-subtitle">Use your administrator-provided account to continue.</p>
+        </div>
+
+        <form data-page-loading method="post" asp-route-returnUrl="@Model.ReturnUrl">
+            <div asp-validation-summary="ModelOnly" class="login-validation" role="alert"></div>
+
+            <div class="login-field">
+                <label asp-for="Input.Email" class="form-label">Email address</label>
+                <input asp-for="Input.Email" class="form-control" type="email" autocomplete="username" inputmode="email" placeholder="you@example.com" spellcheck="false" autocapitalize="none" aria-describedby="email-error" required />
+                <span asp-validation-for="Input.Email" id="email-error" class="text-danger small"></span>
+            </div>
+
+            <div class="login-field">
+                <label asp-for="Input.Password" class="form-label">Password</label>
+                <div class="login-password">
+                    <input asp-for="Input.Password" class="form-control" autocomplete="current-password" aria-describedby="password-error" required />
+                    <button type="button" class="password-toggle" aria-controls="Input_Password" aria-label="Show password" aria-pressed="false" hidden>Show</button>
+                </div>
+                <span asp-validation-for="Input.Password" id="password-error" class="text-danger small"></span>
+            </div>
+
+            <div class="login-options">
+                <div class="form-check"><input asp-for="Input.RememberMe" class="form-check-input" /><label asp-for="Input.RememberMe" class="form-check-label"></label></div>
+            </div>
+
+            <button type="submit" class="btn btn-primary w-100 login-submit"><span>Sign in</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg></button>
+        </form>
+
+        <p class="login-access-note">Need access? Contact your panel administrator.</p>
+    </section>
+</div>
+<p class="login-footer">Access is limited to provisioned panel accounts.</p>

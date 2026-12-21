@@ -1,0 +1,156 @@
+@model VpsDeploymentPanel.Web.ViewModels.ProjectWizardInput
+@using System.Text.Json
+@{ ViewData["Title"] = "Create project"; }
+<div class="page-heading"><div><span class="eyebrow">PROJECT SETUP</span><h1>Let's set up your project</h1><p>Choose your application, connect your code, and review your deployment.</p></div><a asp-action="Index" class="btn btn-outline-secondary">Cancel</a></div>
+<form asp-action="Create" method="post" id="project-wizard" data-suggested-ports="@JsonSerializer.Serialize((int[])ViewBag.SuggestedPorts)">
+<div asp-validation-summary="All" class="text-danger mb-3" role="alert" id="wizard-errors"></div>
+@if (!ViewData.ModelState.IsValid) { <div class="alert alert-info">Check the settings below and re-enter any passwords or environment variable values you supplied.</div> }
+<nav class="wizard-progress" aria-label="Project setup steps" hidden><ol>
+@foreach (var step in new[] { (0, "Application"), (1, "Project"), (2, "Deployment"), (3, "Configuration"), (4, "Database"), (5, "Review & access") })
+{
+    <li><button type="button" data-go-step="@step.Item1"><span class="wizard-step-number">@(step.Item1 + 1)</span><span>@step.Item2</span></button></li>
+}
+</ol></nav>
+<section class="panel-card wizard-panel" data-step="0" aria-labelledby="application-heading">
+<span class="eyebrow">STEP 1 OF 5</span><h2 id="application-heading" tabindex="-1">What are you deploying?</h2><p class="text-secondary">Choose a starting point. We'll suggest settings for your application.</p>
+<div class="technology-grid">
+@foreach (var choice in new[] {
+    ("dotnet", ".NET", "ASP.NET Core", "MVC, Web API or Blazor applications."),
+    ("dotnet-react", ".NET", "ASP.NET Core hosts React", "One .NET service that publishes React into wwwroot."),
+    ("react", "{ }", "React website", "A frontend app built into static files."),
+    ("static", "</>", "Static website", "HTML, CSS and JavaScript, ready to upload."),
+    ("fullstack", "+", "React + API separately", "Nginx serves React directly and proxies the API to ASP.NET Core."),
+    ("node", "JS", "Node.js", "A Node application with a server entrypoint."),
+    ("nextjs", "JS", "Next.js", "A Next.js application served in a container."),
+    ("docker", "[]", "Docker", "An application packaged using a Dockerfile."),
+    ("php", "PHP", "PHP", "A PHP site served by PHP-FPM."),
+    ("custom", "...", "Custom setup", "Choose one or two components yourself.") })
+{
+    <label class="technology-choice"><input type="radio" asp-for="SetupTemplate" value="@choice.Item1" id="template-@choice.Item1" /><span class="technology-card"><span class="technology-symbol" aria-hidden="true">@choice.Item2</span><strong>@choice.Item3</strong><span>@choice.Item4</span></span></label>
+}
+</div>
+<noscript><p class="alert alert-info">JavaScript is off. All steps are shown below; configure component settings manually.</p></noscript>
+</section>
+<section class="panel-card wizard-panel" data-step="1" aria-labelledby="project-heading">
+<span class="eyebrow">STEP 2 OF 5</span><h2 id="project-heading" tabindex="-1">Give your project a home</h2><p class="text-secondary">Name your project and choose where people will find it.</p>
+<div class="row g-3">
+    <div class="col-md-7"><label asp-for="Name" class="form-label">Project name</label><input asp-for="Name" class="form-control" placeholder="My application" required maxlength="80" /></div>
+    <div class="col-md-5"><label asp-for="Environment" class="form-label"></label><select asp-for="Environment" class="form-select"><option>Production</option><option>Staging</option></select></div>
+    <div class="col-md-7"><label asp-for="Domain" class="form-label">Website domain</label><input asp-for="Domain" class="form-control" placeholder="app.example.com" required maxlength="253" /><div class="form-text">Without https:// or a path. Point its DNS to your VPS before going live.</div></div>
+    <div class="col-md-5"><label asp-for="ApiSubdomain" class="form-label">API subdomain (optional)</label><input asp-for="ApiSubdomain" class="form-control" placeholder="api.example.com" maxlength="253" /><div class="form-text">Leave empty to use a path such as /api on the website domain.</div></div>
+    <div class="col-12"><label asp-for="Description" class="form-label">Description (optional)</label><textarea asp-for="Description" class="form-control" rows="2" maxlength="500"></textarea></div>
+    <div class="col-12"><div class="form-check"><input asp-for="SslEnabled" class="form-check-input" /><label asp-for="SslEnabled" class="form-check-label">Enable HTTPS with Let's Encrypt</label></div><div class="form-text">Point DNS to this VPS and keep public port 80 open. The domain serves a maintenance page until its certificate is ready.</div></div>
+</div></section>
+<section class="panel-card wizard-panel" data-step="2" aria-labelledby="deployment-heading">
+<span class="eyebrow">STEP 3 OF 5</span><h2 id="deployment-heading" tabindex="-1">Connect your code</h2><p class="text-secondary">Choose where the panel should build your application.</p>
+<div class="form-check mb-3" data-repository-layout>
+    <input asp-for="SeparateRepositories" class="form-check-input" />
+    <label asp-for="SeparateRepositories" class="form-check-label">Use separate GitHub repositories for each component</label>
+</div>
+<fieldset id="shared-repository-fields">
+<div id="github-picker-actions" hidden><div class="d-flex flex-wrap gap-2 mb-2">
+    <a asp-controller="GitHub" asp-action="Index" class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener noreferrer">Connect / manage GitHub</a>
+    <button type="button" id="github-refresh" class="btn btn-sm btn-outline-secondary">Refresh</button>
+    <button type="button" id="github-manual" class="btn btn-sm btn-outline-secondary" hidden>Use GitHub picker</button>
+</div></div>
+<p id="github-status" class="form-text" aria-live="polite"></p>
+<div class="mb-3" id="github-selectors" hidden>
+    <div class="row g-3">
+        <div class="col-md-4"><label for="github-account" class="form-label">GitHub account</label><select id="github-account" class="form-select" disabled></select></div>
+        <div class="col-md-4"><label for="github-filter" class="form-label">Filter repositories</label><input id="github-filter" class="form-control" type="search" /></div>
+        <div class="col-md-8"><label for="github-repository" class="form-label">Repository</label><select id="github-repository" class="form-select" disabled></select></div>
+        <div class="col-md-4"><label for="github-branch" class="form-label">Branch</label><select id="github-branch" class="form-select" disabled></select></div>
+    </div>
+    <button type="button" id="github-detect" class="btn btn-sm btn-outline-primary mt-3" disabled>Detect application</button>
+    <div class="mt-3" id="github-detection" hidden>
+        <label for="github-application" class="form-label">Detected application</label><select id="github-application" class="form-select"></select>
+        <p id="github-detection-note" class="form-text"></p><button type="button" id="github-apply" class="btn btn-sm btn-outline-primary">Apply settings</button>
+    </div>
+</div>
+<div class="row g-3" id="github-manual-fields"><div class="col-md-8"><label asp-for="RepositoryUrl" class="form-label">GitHub repository</label><input asp-for="RepositoryUrl" class="form-control" placeholder="https://github.com/your-team/your-app" required type="url" maxlength="2048" /></div><div class="col-md-4"><label asp-for="Branch" class="form-label">Deploy branch</label><input asp-for="Branch" class="form-control" required maxlength="100" /></div></div>
+<p class="form-text mt-3">The generated workflow uses encrypted FTPS. Configure the project's GitHub environment variables and secrets before the first deployment.</p>
+</fieldset>
+<fieldset id="component-repository-fields" class="row g-3">
+    <legend class="h5">Component repositories</legend>
+    <p class="form-text">Enter the GitHub repository and deploy branch for each component. Each gets its own Deploy button in the panel. <a asp-controller="GitHub" asp-action="Index" target="_blank" rel="noopener noreferrer">Manage GitHub connection</a></p>
+    @for (var i = 0; i < 2; i++)
+    {
+        <div class="col-12" data-repository-source data-component-repository="@i">
+            <div class="row g-3">
+                <div class="col-md-8"><label asp-for="Components[i].RepositoryUrl" class="form-label"><span data-repository-component="@i">Component @(i + 1)</span> repository</label><input asp-for="Components[i].RepositoryUrl" type="url" class="form-control" placeholder="https://github.com/your-team/your-app" maxlength="2048" data-detection-repository /></div>
+                <div class="col-md-4"><label asp-for="Components[i].Branch" class="form-label"><span data-repository-component="@i">Component @(i + 1)</span> branch</label><input asp-for="Components[i].Branch" class="form-control" placeholder="main" maxlength="100" data-detection-branch /></div>
+                <partial name="_RepositoryDetection" model='($"wizard-repository-{i}")' />
+            </div>
+        </div>
+    }
+</fieldset>
+</section>
+<section class="panel-card wizard-panel" data-step="3" aria-labelledby="configuration-heading">
+<span class="eyebrow">STEP 4 OF 5</span><h2 id="configuration-heading" tabindex="-1">Configure your application</h2><p class="text-secondary">Check suggested paths against your repository. Open advanced settings when you need them.</p>
+<div class="info-strip mb-4" data-application-summary hidden><strong data-application-name></strong><span> · Selected in step 1</span> <button type="button" class="btn btn-sm btn-outline-primary ms-2" data-change-application>Change application</button></div>
+<p class="form-text mb-3" data-hosted-react-help hidden>The .NET project must publish the React build to <code>wwwroot/index.html</code>. Configure the ASP.NET Core project file and its published output below.</p>
+<div class="mb-4" data-component-count><label asp-for="ComponentCount" class="form-label">Application components</label><select asp-for="ComponentCount" class="form-select component-count-select"><option value="1">One component</option><option value="2">Two components</option></select></div>
+@for (var i = 0; i < 2; i++)
+{
+    <fieldset class="wizard-component mb-4" data-component="@i" disabled="@(i >= Model.ComponentCount)">
+    <legend class="h5"><span data-component-title>Component @(i + 1)</span></legend><div class="row g-3">
+        <div class="col-md-6"><label asp-for="Components[i].Name" class="form-label">Component name</label><input asp-for="Components[i].Name" class="form-control" required maxlength="80" /></div>
+        <div class="col-md-6" data-technology-picker><label asp-for="Components[i].Technology" class="form-label">Technology</label><select asp-for="Components[i].Technology" class="form-select" data-technology><option value="AspNetCore">ASP.NET Core</option><option value="React">React</option><option value="Static">Static files</option><option value="Node">Node.js</option><option value="NextJs">Next.js</option><option value="Docker">Docker</option><option value="Php">PHP</option></select></div>
+        <div class="col-md-6"><label asp-for="Components[i].SourceDirectory" class="form-label">Source folder</label><input asp-for="Components[i].SourceDirectory" class="form-control" required /><div class="form-text">Relative to the repository. Use . for its root.</div></div>
+        <div class="col-md-6" data-project-file><label asp-for="Components[i].ProjectFile" class="form-label">Project file / entrypoint</label><input asp-for="Components[i].ProjectFile" class="form-control" /><div class="form-text" data-project-hint>.NET: path from repository root, for example src/Api/Api.csproj.</div></div>
+        <div class="col-md-6" data-package-manager><label asp-for="Components[i].PackageManager" class="form-label">Package manager</label><select asp-for="Components[i].PackageManager" class="form-select"><option value="">Default (npm)</option><option value="npm">npm</option><option value="pnpm">pnpm</option><option value="yarn">yarn</option></select></div>
+        <div class="col-md-6" data-package-version><label asp-for="Components[i].PackageManagerVersion" class="form-label">Package manager version (optional)</label><input asp-for="Components[i].PackageManagerVersion" class="form-control" /></div>
+        <div class="col-md-6" data-output-folder><label asp-for="Components[i].OutputDirectory" class="form-label">Published output folder</label><input asp-for="Components[i].OutputDirectory" class="form-control" required /><div class="form-text" data-output-hint>Relative to the source folder.</div></div>
+    </div>
+    <details class="wizard-advanced mt-3"><summary>Advanced component settings</summary><div class="row g-3 mt-1">
+        <div class="col-md-6"><label asp-for="Components[i].DeploymentDestination" class="form-label">Deployment folder name</label><input asp-for="Components[i].DeploymentDestination" class="form-control" required /><div class="form-text">A relative folder inside this project's deployment directory.</div></div>
+        <div class="col-md-6"><label asp-for="Components[i].Route" class="form-label">Website path</label><input asp-for="Components[i].Route" class="form-control" placeholder="/ or /api" /></div>
+        <div class="col-md-6" data-service-port><label asp-for="Components[i].Port" class="form-label">Local service port</label><input asp-for="Components[i].Port" class="form-control" type="number" min="1" max="65535" /><div class="form-text">Suggested from ports not assigned in the panel. Checked again on creation.</div></div>
+        <div class="col-md-6" data-service-name><label asp-for="Components[i].ServiceName" class="form-label">Service name</label><input asp-for="Components[i].ServiceName" class="form-control" /></div>
+        <div class="col-12"><label asp-for="Components[i].HealthCheckUrl" class="form-label">Health check URL (optional)</label><input asp-for="Components[i].HealthCheckUrl" class="form-control" type="url" placeholder="https://app.example.com/health" /></div>
+        <div class="col-12" data-spa><div class="form-check"><input asp-for="Components[i].SpaFallback" class="form-check-input" /><label asp-for="Components[i].SpaFallback" class="form-check-label">SPA fallback routing</label></div></div>
+    </div></details></fieldset>
+}
+<div class="mb-4">
+    <label asp-for="DatabaseChoice" class="form-label">Database</label>
+    <select asp-for="DatabaseChoice" class="form-select">
+        <option value="None">No database</option>
+        <option value="Existing">Use an existing database</option>
+        <option value="New">Create a new database</option>
+    </select>
+    <div class="form-text" data-existing-database>Set the connection string for your existing database in Environment variables.</div>
+</div>
+<details class="wizard-advanced"><summary>Advanced project settings</summary><div class="row g-3 mt-1">
+    <div class="col-md-6"><label asp-for="Key" class="form-label">Project key</label><input asp-for="Key" class="form-control" required maxlength="50" pattern="[a-z0-9]+(-[a-z0-9]+)*" /><div class="form-text">Suggested from the name. Used for server folders and identifiers.</div></div>
+    <div class="col-md-6"><label asp-for="RollbackRetention" class="form-label">Releases to retain</label><input asp-for="RollbackRetention" class="form-control" min="1" max="100" /></div>
+    <div class="col-md-6" data-deployment-strategy><label asp-for="Strategy" class="form-label">Two-component deployment strategy</label><select asp-for="Strategy" class="form-select"><option value="Together">Together</option><option value="Independently">Independently</option></select></div>
+    <div class="col-12"><label asp-for="EnvironmentVariables" class="form-label">Environment variables (optional)</label><textarea asp-for="EnvironmentVariables" class="form-control font-monospace" rows="4" placeholder="ASPNETCORE_ENVIRONMENT=Production" autocomplete="off" spellcheck="false"></textarea><div class="form-text">One KEY=value per line. Stored encrypted and supplied to supported services. Values will not appear in the review.</div></div>
+</div></details></section>
+<section class="panel-card wizard-panel" data-step="4" aria-labelledby="database-heading">
+<span class="eyebrow" data-step-label>STEP 5 OF 6</span><h2 id="database-heading" tabindex="-1">Configure your new database</h2>
+<p class="text-secondary">Choose a running database engine on this VPS. The panel creates a local database and an application user. You can find the application credentials in Databases after setup.</p>
+<p><a asp-controller="ProjectDatabases" asp-action="Global" target="_blank" rel="noopener noreferrer">View database engines on this VPS</a></p>
+<fieldset id="new-database-fields" class="row g-3">
+    <div class="col-md-6"><label asp-for="DatabaseEngine" class="form-label">Database engine</label><select asp-for="DatabaseEngine" class="form-select"><option value="">Choose an engine</option><option value="MSSQL">Microsoft SQL Server</option><option value="PostgreSQL">PostgreSQL</option><option value="MySQL">MySQL</option></select></div>
+    <div class="col-md-6"><label asp-for="DatabaseName" class="form-label">Database name (optional)</label><input asp-for="DatabaseName" class="form-control" maxlength="60" pattern="[A-Za-z][A-Za-z0-9_]{2,59}" /><div class="form-text">Leave empty to generate a name from the project key.</div></div>
+    <div class="col-md-6" data-database-admin><label asp-for="DatabaseAdminPassword" class="form-label">Local SQL Server administrator password</label><input asp-for="DatabaseAdminPassword" type="password" class="form-control" maxlength="1024" autocomplete="new-password" /><div class="form-text">Leave empty to use the administrator credential saved on the VPS.</div></div>
+</fieldset>
+</section>
+<section class="panel-card wizard-panel" data-step="5" aria-labelledby="review-heading">
+<span class="eyebrow" data-step-label>STEP 5 OF 5</span><h2 id="review-heading" tabindex="-1">Review &amp; share access</h2><p class="text-secondary">Confirm the setup and choose who can view this project.</p>
+<div id="wizard-review" class="wizard-review mb-4" aria-live="polite"></div>
+<fieldset><legend class="h5">Project access</legend><p class="form-text">Full administrators already have access. Selected users can view project details, health and alerts.</p>
+@foreach (var user in Model.AvailableUsers)
+{
+    <div class="form-check mb-2"><input class="form-check-input" type="checkbox" name="AssignedUserIds" value="@user.Id" id="user-@user.Id" checked="@Model.AssignedUserIds.Contains(user.Id)" /><label class="form-check-label" for="user-@user.Id">@user.Email</label></div>
+}
+@if (Model.AvailableUsers.Count == 0) { <p>No restricted users yet. Share this project later from <a asp-controller="Users" asp-action="Index" target="_blank" rel="noopener">Users &amp; access</a>.</p> }
+</fieldset>
+@if (!(bool)ViewBag.ProvisioningEnabled) { <div class="alert alert-info mt-4 mb-0">Provisioning is disabled in this environment. The project will be saved and queued; server setup will wait until provisioning is enabled.</div> }
+</section>
+<div class="wizard-actions"><button type="button" id="wizard-back" class="btn btn-outline-secondary" hidden>Back</button><span id="wizard-step-status" class="text-secondary" aria-live="polite"></span><button type="button" id="wizard-next" class="btn btn-primary" hidden>Continue</button><button type="submit" id="wizard-submit" class="btn btn-primary">Create project</button></div>
+</form>
+@section Scripts {
+    <script src="~/js/project-wizard.js" asp-append-version="true"></script>
+    <script src="~/js/github-picker.js" asp-append-version="true"></script>
+}

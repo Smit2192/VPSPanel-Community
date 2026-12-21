@@ -1,0 +1,13 @@
+@model VpsDeploymentPanel.Web.ViewModels.ProjectSharingInput
+@{ ViewData["Title"] = "Project access"; }
+<div class="page-heading"><div><span class="eyebrow">PROJECT / ACCESS</span><h1>@Model.ProjectName</h1><p>Choose which users can view this project's details, health and alerts.</p></div></div>
+<section class="panel-card"><h2>Share this project</h2><p class="text-secondary">Full administrators always have access. Unchecking a user removes their project access immediately on their next request.</p>
+<form asp-action="Access" asp-route-id="@Model.ProjectId" method="post">
+<div asp-validation-summary="All" class="text-danger" role="alert"></div>
+@foreach (var user in Model.AvailableUsers)
+{
+    <div class="form-check mb-3"><input class="form-check-input" type="checkbox" name="AssignedUserIds" value="@user.Id" id="share-@user.Id" checked="@Model.AssignedUserIds.Contains(user.Id)" /><label class="form-check-label" for="share-@user.Id">@user.Email</label></div>
+}
+@if (Model.AvailableUsers.Count == 0) { <p>No restricted users yet. <a asp-controller="Users" asp-action="Create">Create a user</a> to share this project.</p> }
+<button type="submit" class="btn btn-primary">Save project access</button>
+</form></section>

@@ -1,0 +1,96 @@
+@{
+    var currentController = ViewContext.RouteData.Values["controller"]?.ToString();
+    var currentAction = ViewContext.RouteData.Values["action"]?.ToString();
+    var projectContext = Guid.TryParse(ViewContext.RouteData.Values["id"]?.ToString(), out var activeProjectId)
+        && (currentController == "Projects" && currentAction is "Details" or "Deployments" or "Domains" or "Access" or "EnvironmentVariables" or "FtpCredentials" or "CiCd" or "Packages"
+            || currentController is "Deployment" or "ProjectFiles" or "ProjectDatabases" or "ProjectSettings" || currentController == "Monitoring" && currentAction is "Project" or "Logs");
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@ViewData["Title"] - VPS Deployment Panel</title>
+    <script src="~/js/theme.js" asp-append-version="true"></script>
+    <script src="~/js/page-loading.js" asp-append-version="true"></script>
+    <link rel="stylesheet" href="~/lib/bootstrap/dist/css/bootstrap.min.css" />
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
+    <link rel="stylesheet" href="~/css/workspace.css" asp-append-version="true" />
+</head>
+<body class="app-shell">
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <header class="topbar">
+        <a class="brand-mark" asp-controller="Home" asp-action="Index" aria-label="VPS Panel home">
+            <span class="brand-icon">V</span>
+            <span>VPS<span class="brand-light"> PANEL</span></span>
+        </a>
+        <button type="button" class="nav-toggle btn btn-outline-secondary" aria-controls="workspace-nav" aria-expanded="false">Menu</button>
+        <div class="topbar-right">
+            <button id="theme-toggle" type="button" class="btn theme-toggle" aria-label="Dark mode" aria-pressed="false" title="Switch to dark mode">
+                <svg class="theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/></svg>
+                <svg class="theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+            </button>
+            <partial name="_LoginPartial" />
+        </div>
+    </header>
+    <div class="app-frame">
+        <aside id="workspace-nav" class="side-nav" aria-label="Main navigation">
+            @if (!projectContext)
+            {
+            <div class="nav-label">WORKSPACE</div>
+            <a class="side-link @(currentController == "Home" ? "active" : "")" asp-controller="Home" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z" /></svg>Overview</a>
+            <a class="side-link @(currentController == "Workspace" || currentController == "Projects" && !projectContext ? "active" : "")" asp-controller="@(User.IsInRole("Administrators") ? "Projects" : "Workspace")" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3z" /></svg>Projects</a>
+            @if (User.IsInRole("Administrators"))
+            {
+                <a class="side-link @(currentController == "ProjectDatabases" ? "active" : "")" asp-controller="ProjectDatabases" asp-action="Global"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg>Databases</a>
+                <a class="side-link @(currentController == "ComposeDeployments" ? "active" : "")" asp-controller="ComposeDeployments" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="1"/><rect x="3" y="14" width="18" height="7" rx="1"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h7M11 17.5h7"/></svg>Compose deployments</a>
+            }
+            }
+            @if (User.IsInRole("Administrators") && projectContext)
+            {
+                <a class="side-link side-back-link" asp-controller="Projects" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m7-7-7 7 7 7" /></svg>Back to all projects</a>
+                <div class="nav-project-heading"><span class="nav-project-icon" aria-hidden="true">P</span><span><strong>Project tools</strong><small>Manage this website</small></span></div>
+                <a class="side-link @(currentController == "Projects" && currentAction == "Details" ? "active" : "")" asp-controller="Projects" asp-action="Details" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</a>
+                <a class="side-link @(currentController == "Deployment" || currentAction == "Deployments" ? "active" : "")" asp-controller="Projects" asp-action="Deployments" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4"/></svg>Deployments</a>
+                <a class="side-link @(currentAction == "Domains" ? "active" : "")" asp-controller="Projects" asp-action="Domains" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>Domains &amp; SSL</a>
+                <a class="side-link @(currentAction == "EnvironmentVariables" ? "active" : "")" asp-controller="Projects" asp-action="EnvironmentVariables" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Environment</a>
+                <a class="side-link @(currentController == "ProjectFiles" ? "active" : "")" asp-controller="ProjectFiles" asp-action="Index" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Files</a>
+                <a class="side-link @(currentController == "Monitoring" ? "active" : "")" asp-controller="Monitoring" asp-action="Project" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Monitoring</a>
+                <a class="side-link @(currentController == "ProjectDatabases" ? "active" : "")" asp-controller="ProjectDatabases" asp-action="Index" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/></svg>Databases</a>
+                <a class="side-link @(currentController == "ProjectSettings" ? "active" : "")" asp-controller="ProjectSettings" asp-action="Index" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9 7 7m10 10 2.1 2.1M2 12h3m14 0h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Project settings</a>
+                <a class="side-link @(currentAction == "Access" ? "active" : "")" asp-controller="Projects" asp-action="Access" asp-route-id="@activeProjectId"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M21 21v-2a6 6 0 0 0-4-5.65"/></svg>Access</a>
+            }
+            @if (User.IsInRole("Administrators") && !projectContext)
+            {
+                <div class="nav-label nav-label-spaced">OBSERVABILITY</div>
+                <a class="side-link @(currentController == "ExistingSites" ? "active" : "")" asp-controller="ExistingSites" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01M7 14h4m-4 3h8"/></svg>Existing sites</a>
+                <a class="side-link @(currentController == "Monitoring" && currentAction == "System" ? "active" : "")" asp-controller="Monitoring" asp-action="System"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>System monitoring</a>
+                <a class="side-link @(currentController == "Monitoring" && currentAction == "Alerts" ? "active" : "")" asp-controller="Monitoring" asp-action="Alerts"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20L12 3z M12 9v5 M12 17v1" /></svg>Alerts</a>
+                <a class="side-link @(currentController == "Monitoring" && currentAction == "Settings" ? "active" : "")" asp-controller="Monitoring" asp-action="Settings"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16 M4 17h16 M9 4v6 M15 14v6" /></svg>Monitoring settings</a>
+            }
+            @if (User.IsInRole("Administrators") && !projectContext)
+            {
+                <div class="nav-label nav-label-spaced">ADMINISTRATION</div>
+                <a class="side-link @(currentController == "SslManager" ? "active" : "")" asp-controller="SslManager" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>SSL Manager</a>
+                <a class="side-link @(currentController == "PanelSettings" ? "active" : "")" asp-controller="PanelSettings" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.9 4.9 7 7m10 10 2.1 2.1M2 12h3m14 0h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</a>
+                <a class="side-link @(currentController == "Users" ? "active" : "")" asp-controller="Users" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 21v-2a6 6 0 0 1 12 0v2 M16 5a3 3 0 0 1 0 6 M21 21v-2a6 6 0 0 0-4-5.65"/></svg>Users &amp; access</a>
+                <a class="side-link @(currentController == "Notifications" ? "active" : "")" asp-controller="Notifications" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></svg>Email alerts</a>
+                <a class="side-link @(currentController == "Backups" ? "active" : "")" asp-controller="Backups" asp-action="Index"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7v14h16V7M2 3h20v4H2zM9 12h6M12 12v6m-3-3 3 3 3-3"/></svg>Backup &amp; recovery</a>
+            }
+        </aside>
+        <div class="main-column">
+            <main id="main-content" tabindex="-1" class="main-content">
+                <partial name="_Breadcrumbs" />
+                @if (!projectContext && !(currentController == "Projects" && currentAction == "Index")) { <partial name="_SectionNavigation" /> }
+                @RenderBody()
+            </main>
+            <footer class="app-footer"><span>VPS Panel <span aria-hidden="true">&middot;</span> Project access is managed by your administrator</span><a asp-controller="Home" asp-action="Privacy">Privacy</a></footer>
+        </div>
+    </div>
+    <script src="~/lib/jquery/dist/jquery.min.js"></script>
+    <script src="~/lib/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="~/js/site.js" asp-append-version="true"></script>
+    @await RenderSectionAsync("Scripts", required: false)
+    <partial name="_ToastNotifications" />
+</body>
+</html>

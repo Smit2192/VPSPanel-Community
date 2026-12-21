@@ -1,0 +1,25 @@
+@model VpsDeploymentPanel.Web.ViewModels.EnvironmentVariablesViewModel
+@{ ViewData["Title"] = "Environment variables"; var keys = Model.ExistingKeys; var projectName = Model.ProjectName; if (ViewBag.ExistingKeys is string[] savedKeys) { keys = savedKeys; } if (ViewBag.ProjectName is string savedName) { projectName = savedName; } }
+<a class="back-link" asp-action="Details" asp-route-id="@Model.ProjectId">&lt; @projectName</a>
+<div class="page-heading"><div><span class="eyebrow">PROJECT SETTINGS</span><h1>Environment variables</h1><p>Runtime configuration for ASP.NET Core, Node.js and Docker components.</p></div></div>
+<div class="alert alert-info">Values are supplied on the server at runtime. Configure React/static frontend build variables in GitHub Actions; values included in frontend output are public.</div>
+<div class="row g-4"><div class="col-lg-7"><section class="panel-card"><div class="panel-card-heading"><div><h2>Add or update values</h2><p>Existing values stay private and are never sent back to your browser.</p></div></div>
+<form asp-action="EnvironmentVariables" method="post" autocomplete="off">
+    <input asp-for="ProjectId" type="hidden" />
+    <div asp-validation-summary="ModelOnly" class="text-danger" role="alert"></div>
+    <label asp-for="Changes" class="form-label">Changes</label>
+    <textarea asp-for="Changes" class="form-control font-monospace" rows="9" spellcheck="false" placeholder="NEW_API_KEY=your-value&#10;LOG_LEVEL=Information"></textarea>
+    <span asp-validation-for="Changes" class="text-danger"></span>
+    <div class="form-text mb-3">Enter KEY=value per line. Leave an existing value blank to keep it. New nonempty values replace matching keys.</div>
+    <label asp-for="RemoveKeys" class="form-label">Remove variables</label>
+    <input asp-for="RemoveKeys" class="form-control" placeholder="OLD_API_KEY, UNUSED_SETTING" />
+    <span asp-validation-for="RemoveKeys" class="text-danger"></span>
+    <div class="form-text mb-3">Comma or newline separated names. Removal takes precedence over updates.</div>
+    <label asp-for="RequiredKeys" class="form-label">Required runtime variables</label>
+    <textarea asp-for="RequiredKeys" class="form-control font-monospace" rows="3" spellcheck="false" placeholder="DATABASE_URL, API_KEY"></textarea>
+    <span asp-validation-for="RequiredKeys" class="text-danger"></span>
+    <div class="form-text mb-4">Names only, separated by commas or newlines. Missing or whitespace-only values block manual and automatic deployments.</div>
+    <div class="d-flex flex-wrap gap-2"><button class="btn btn-primary" type="submit" name="ApplyNow" value="false">Save for next deployment</button><button class="btn btn-outline-primary" type="submit" name="ApplyNow" value="true">Save and apply</button><a asp-action="Details" asp-route-id="@Model.ProjectId" class="btn btn-outline-secondary">Cancel</a></div>
+</form></section></div>
+<div class="col-lg-5"><section class="panel-card"><div class="panel-card-heading"><div><h2>Configured variables</h2><p>@keys.Length variable(s) - values are masked</p></div></div>@if (keys.Length == 0) { <div class="empty-state">No application variables configured yet.</div> } else { <div class="variable-list">@foreach (var key in keys) { <div class="variable-row"><code>@key</code><span>********</span></div> }</div> }</section><div class="security-note mt-3"><strong>Protected values</strong><p class="mb-0">Encrypted at rest. Save and apply reconciles project configuration and restarts existing services immediately, even when the bulk queue is disabled. If apply fails, values remain saved; correct them and apply again. Saving is blocked while deployment is running.</p></div></div></div>
+@section Scripts { <partial name="_ValidationScriptsPartial" /> }

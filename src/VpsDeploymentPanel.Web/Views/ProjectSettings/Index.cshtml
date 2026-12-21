@@ -1,0 +1,298 @@
+@model VpsDeploymentPanel.Web.ViewModels.ProjectSettingsViewModel
+@using VpsDeploymentPanel.Web.Services
+@{
+    ViewData["Title"] = "Project settings";
+    var project = Model.Project;
+    var managed = !project.MonitoringOnly;
+}
+
+@if (managed)
+{
+    <a class="back-link" asp-controller="Projects" asp-action="Details" asp-route-id="@project.Id">Project workspace</a>
+}
+else
+{
+    <a class="back-link" asp-controller="Monitoring" asp-action="Project" asp-route-id="@project.Id">Site monitoring</a>
+}
+<div class="page-heading"><div class="page-heading-copy"><h1>@project.Name settings</h1></div></div>
+
+@if (managed && !project.UsesComponentRepositories && ProjectConfigurationValidator.SupportsHostedReact(project))
+{
+    <section class="panel-card mb-4" id="frontend-hosting" aria-labelledby="frontend-hosting-heading">
+        <div class="panel-card-heading"><h2 id="frontend-hosting-heading">Frontend hosting</h2></div>
+        <form asp-action="SaveFrontendHosting" asp-route-id="@project.Id" method="post">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="aspnet-hosts-react" name="hosted" value="true"
+                       checked="@(project.Strategy == DeploymentStrategy.AspNetCoreHostedReact)" aria-describedby="frontend-hosting-help" />
+                <label class="form-check-label" for="aspnet-hosts-react">ASP.NET Core serves React from wwwroot</label>
+            </div>
+            <p class="form-text" id="frontend-hosting-help">Use this when the API project publishes <code>wwwroot/index.html</code>. The next managed deployment will use the ASP.NET Core publish output for the entire site.</p>
+            <button class="btn btn-primary" type="submit">Save frontend hosting</button>
+        </form>
+    </section>
+}
+
+@if (managed && project.Components.Any(component => component.Technology == ComponentTechnology.Docker))
+{
+    <section class="panel-card mb-4" id="docker-build-arguments" aria-labelledby="docker-build-arguments-heading">
+        <div class="panel-card-heading"><h2 id="docker-build-arguments-heading">Docker build arguments</h2></div>
+        <p class="form-text" id="docker-build-arguments-help">Enter one public <code>KEY=value</code> per line. These values are visible in the GitHub workflow.</p>
+        @foreach (var component in project.Components.Where(item => item.Technology == ComponentTechnology.Docker))
+        {
+            var arguments = Model.DockerBuildArguments.GetValueOrDefault(component.Id);
+            var inputId = $"docker-build-arguments-{component.Id:N}";
+            <form asp-action="SaveDockerBuildArguments" asp-route-id="@project.Id" asp-route-componentId="@component.Id" method="post" class="mb-3">
+                <label for="@inputId" class="form-label">@component.Name</label>
+                <textarea id="@inputId" name="buildArguments" class="form-control font-monospace mb-2" rows="3" spellcheck="false"
+                          aria-describedby="docker-build-arguments-help">@(arguments is null ? "" : string.Join('\n', arguments.Select(pair => $"{pair.Key}={pair.Value}")))</textarea>
+                <button type="submit" class="btn btn-outline-primary">Save build arguments</button>
+            </form>
+        }
+    </section>
+}
+
+@if (managed)
+{
+    <section class="panel-card mb-4" id="public-build-variables">
+        <div class="panel-card-heading"><h2>Public frontend build variables</h2></div>
+        <p class="form-text">Enter public values used during VPS builds, one <code>KEY=value</code> per line. Allowed prefixes: <code>NEXT_PUBLIC_</code>, <code>VITE_</code>, <code>PUBLIC_</code>, <code>REACT_APP_</code>. Do not put passwords or tokens here.</p>
+        <form asp-action="SavePublicBuildVariables" asp-route-id="@project.Id" method="post">
+            <label for="public-build-variables-input" class="form-label">Build variables</label>
+            <textarea id="public-build-variables-input" name="buildVariables" class="form-control font-monospace mb-2" rows="4" spellcheck="false">@string.Join('\n', Model.PublicBuildVariables.Select(pair => $"{pair.Key}={pair.Value}"))</textarea>
+            <button type="submit" class="btn btn-outline-primary">Save public build variables</button>
+        </form>
+    </section>
+}
+
+<section class="panel-card mb-4">
+    <div class="panel-card-heading"><h2>Rename project</h2></div>
+    <form asp-action="Rename" asp-route-id="@project.Id" method="post" class="row g-3">
+        <div class="col-md-6">
+            <label class="form-label" for="Name">Display name</label>
+            <input class="form-control" id="Name" name="Name" value="@project.Name" maxlength="80" required />
+        </div>
+        <div class="col-md-6">
+            <label class="form-label" for="Key">Project key</label>
+            <input class="form-control" id="Key" name="Key" value="@project.Key" maxlength="50" aria-describedby="key-help" required />
+            <small id="key-help" class="text-body-secondary">Use lowercase letters, numbers and hyphens. The key names new workflow downloads.</small>
+        </div>
+        <div class="col-12">
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="ConfirmKeyChange" name="ConfirmKeyChange" value="true" />
+                <label class="form-check-label" for="ConfirmKeyChange">Confirm a project key change</label>
+            </div>
+        </div>
+        <div class="col-12"><button class="btn btn-primary" type="submit">Save project identity</button></div>
+    </form>
+</section>
+
+@if (managed && project.Components.Count == 2 && project.Strategy != DeploymentStrategy.AspNetCoreHostedReact)
+{
+    <section class="panel-card mb-4" id="component-repositories">
+        <div class="panel-card-heading"><h2>Component repositories</h2></div>
+        <p class="text-secondary">Give each component its own GitHub repository and branch. The Deploy page then lets you build, deploy and roll back each component separately.</p>
+        <form asp-action="SaveComponentRepositories" asp-route-id="@project.Id" method="post">
+            @for (var i = 0; i < project.Components.Count; i++)
+            {
+                var component = project.Components[i];
+                <fieldset class="mb-3" data-repository-source data-detection-technology="@component.Technology">
+                    <legend class="h5">@component.Name</legend>
+                    <input type="hidden" name="sources[@i].Id" value="@component.Id" />
+                    <div class="row g-3">
+                        <div class="col-md-8"><label class="form-label" for="component-repo-@i">GitHub repository</label><input class="form-control" type="url" id="component-repo-@i" name="sources[@i].RepositoryUrl" value="@component.RepositoryUrl" placeholder="@project.RepositoryUrl" maxlength="2048" required data-detection-repository /></div>
+                        <div class="col-md-4"><label class="form-label" for="component-branch-@i">Deploy branch</label><input class="form-control" id="component-branch-@i" name="sources[@i].Branch" value="@(component.Branch ?? project.Branch)" maxlength="100" required data-detection-branch /></div>
+                        <partial name="_RepositoryDetection" model='($"settings-repository-{i}")' />
+                        <div class="col-md-6"><label class="form-label" for="component-source-@i">Source folder</label><input class="form-control" id="component-source-@i" name="sources[@i].SourceDirectory" value="@component.SourceDirectory" maxlength="512" required data-detected-field="sourceDirectory" /><div class="form-text">Use . for the repository root.</div></div>
+                        @if (component.Technology is ComponentTechnology.AspNetCore or ComponentTechnology.Node or ComponentTechnology.Docker)
+                        {
+                            <div class="col-md-6"><label class="form-label" for="component-entry-@i">Project file / entrypoint</label><input class="form-control" id="component-entry-@i" name="sources[@i].ProjectFile" value="@component.ProjectFile" maxlength="512" required data-detected-field="projectFile" /></div>
+                        }
+                    </div>
+                </fieldset>
+            }
+            @if (!project.UsesComponentRepositories)
+            {
+                <p class="form-text">Separate repositories use the panel’s manual GitHub deployments. Saving replaces project-wide automatic and FTPS deployment for this project.</p>
+            }
+            <div class="d-flex flex-wrap gap-2">
+                <button class="btn btn-primary" type="submit">Save component repositories</button>
+                @if (project.UsesComponentRepositories) { <a asp-controller="Deployment" asp-action="Index" asp-route-id="@project.Id" class="btn btn-outline-secondary">Deploy components</a> }
+            </div>
+        </form>
+    </section>
+}
+
+@if (managed && !project.UsesComponentRepositories)
+{
+    <section class="panel-card mb-4" id="deployment-branch" aria-labelledby="deployment-branch-heading">
+        <div class="panel-card-heading"><h2 id="deployment-branch-heading">Deployment branch</h2></div>
+        <form asp-action="SaveBranch" asp-route-id="@project.Id" method="post" class="row g-3">
+            <div class="col-md-8 col-xl-6">
+                <label class="form-label" for="deployment-branch-name">Branch name</label>
+                <input class="form-control font-monospace" id="deployment-branch-name" name="branch" value="@project.Branch"
+                       maxlength="100" autocapitalize="none" spellcheck="false" aria-describedby="deployment-branch-help" required />
+            </div>
+            <div class="col-12">
+                <p class="form-text mt-0" id="deployment-branch-help">The next deployment uses this branch. Changing branches disables automatic deployment until you re-enable it. For FTPS, replace the workflow in GitHub with a fresh download.</p>
+                <div class="d-flex flex-wrap gap-2">
+                    <button class="btn btn-primary" type="submit">Save branch</button>
+                    <a asp-controller="Deployment" asp-action="Index" asp-route-id="@project.Id" class="btn btn-outline-secondary">Deployment options</a>
+                    <a asp-controller="Projects" asp-action="CiCd" asp-route-id="@project.Id" class="btn btn-outline-secondary">CI/CD workflow</a>
+                </div>
+            </div>
+        </form>
+    </section>
+}
+
+<section class="panel-card mb-4">
+    <div class="panel-card-heading"><h2>Runtime and deployment</h2></div>
+    <dl class="component-details">
+        <div><dt>Project ID</dt><dd class="text-break"><code>@project.Id</code></dd></div>
+        <div><dt>Deployment type</dt><dd>@(managed ? (project.Strategy == DeploymentStrategy.AspNetCoreHostedReact ? "ASP.NET Core hosts React" : project.Strategy.ToString()) : "Monitoring only")</dd></div>
+        @if (managed)
+        {
+            <div><dt>Application directory</dt><dd class="text-break"><code>/srv/vps-panel/apps/@(project.RuntimeKey ?? project.Key)</code></dd></div>
+            <div><dt>Linux application user</dt><dd class="text-break"><code>@Model.LinuxUser</code></dd></div>
+            <div><dt>FTP user</dt><dd class="text-break"><code>@(Model.FtpUsername ?? "Not configured")</code></dd></div>
+            @if (Model.Deployment is { } deployment)
+            {
+                <div><dt>Deployment FTP/FTPS endpoint</dt><dd class="text-break">@deployment.FtpsHost port @deployment.FtpsPort</dd></div>
+            }
+            <div><dt>Environment</dt><dd>@project.Environment</dd></div>
+            @foreach (var component in project.Components)
+            {
+                <div>
+                    <dt>@component.Name</dt>
+                    <dd>@component.Technology · @(component.Route ?? "/")@(component.Port is int port ? $" · port {port}" : "")</dd>
+                </div>
+            }
+        }
+    </dl>
+    @if (managed)
+    {
+        <div class="d-flex flex-wrap gap-2 mt-3">
+            <a asp-controller="Projects" asp-action="EnvironmentVariables" asp-route-id="@project.Id" class="btn btn-outline-primary">Environment variables</a>
+            <a asp-controller="Projects" asp-action="FtpCredentials" asp-route-id="@project.Id" class="btn btn-outline-secondary">FTP access</a>
+        </div>
+    }
+</section>
+
+<section class="panel-card" aria-labelledby="domains-heading">
+    <div class="panel-card-heading"><div>
+        <h2 id="domains-heading">Domains</h2>
+        @if (managed)
+        {
+            <p>Secondary domains can serve the application or redirect to the primary. To redirect between www and the bare domain, make the destination primary and enable the redirect on the other domain.</p>
+        }
+        else
+        {
+            <p>Manage the domains tracked by monitoring. Configure routing and certificates on the hosting server.</p>
+        }
+    </div><a class="btn btn-outline-primary" href="#add-domain">Add domain</a></div>
+    @if (Model.Domains.Count == 0)
+    {
+        <p>There are no domains yet. Add a primary domain to get started.</p>
+    }
+    @foreach (var domain in Model.Domains)
+    {
+        Model.Certificates.TryGetValue(domain.Id, out var certificate);
+        var prefix = $"domain-{domain.Id:N}";
+        var wildcard = domain.HostName.StartsWith("*.", StringComparison.Ordinal);
+        <article class="border-top py-3" aria-labelledby="@prefix">
+            <h3 id="@prefix" class="h5 text-break">@domain.HostName</h3>
+            <dl class="component-details mb-2">
+                <div><dt>Primary</dt><dd>@(domain.IsPrimary ? "Yes" : "No")</dd></div>
+                <div><dt>SSL</dt><dd>
+                    @(certificate?.Status ?? (domain.SslEnabled ? (managed ? "Pending SSL" : "External") : "Disabled"))
+                    @if (certificate?.ExpiresAt is DateTimeOffset expiry)
+                    {
+                        <small class="d-block">Expires <time datetime="@expiry.ToString("yyyy-MM-dd")">@expiry.ToString("dd MMM yyyy")</time></small>
+                    }
+                </dd></div>
+                <div><dt>DNS</dt><dd>@(domain.DnsVerifiedAt is not null ? "Resolved" : domain.HealthStatus == "Pending DNS" ? "Pending DNS" : "Unchecked")</dd></div>
+                <div><dt>Web status</dt><dd>@domain.HealthStatus@(domain.LastHttpStatusCode is int code ? $" ({code})" : "")</dd></div>
+                @if (managed)
+                {
+                    <div><dt>Redirect</dt><dd>@(domain.RedirectToPrimary ? "To primary" : domain.RedirectHttpToHttps && domain.SslEnabled ? "HTTP to HTTPS" : "None")</dd></div>
+                }
+            </dl>
+            @if (!string.IsNullOrEmpty(certificate?.LastSafeError))
+            {
+                <p class="text-danger mb-2">@certificate.LastSafeError</p>
+            }
+            <div class="d-flex flex-wrap gap-2 align-items-end mb-2">
+                <form asp-action="CheckDomain" asp-route-id="@project.Id" asp-route-domainId="@domain.Id" method="post">
+                    @if (wildcard)
+                    {
+                        <label class="form-label" for="@prefix-probe">Hostname to verify</label>
+                        <input class="form-control form-control-sm mb-2" id="@prefix-probe" name="probeHost" placeholder="@("app." + domain.HostName[2..])" required maxlength="253" />
+                    }
+                    <button type="submit" class="btn btn-outline-secondary btn-sm">Check DNS and web</button>
+                </form>
+                @if (domain.SslEnabled && managed)
+                {
+                    <form asp-action="RenewSsl" asp-route-id="@project.Id" asp-route-domainId="@domain.Id" method="post" onsubmit="return confirm('Request a certificate for this domain?');">
+                        <button type="submit" class="btn btn-outline-secondary btn-sm">Issue or renew SSL</button>
+                    </form>
+                }
+            </div>
+            <details>
+                <summary class="mb-2">Edit domain</summary>
+                <form asp-action="SaveDomain" asp-route-id="@project.Id" method="post" class="row g-2">
+                    <input type="hidden" name="DomainId" value="@domain.Id" />
+                    <div class="col-lg-6">
+                        <label class="form-label" for="@prefix-host">Hostname</label>
+                        <input class="form-control" id="@prefix-host" name="HostName" value="@domain.HostName" required maxlength="253" />
+                    </div>
+                    <div class="col-12 d-flex flex-wrap gap-3">
+                        <label class="form-check"><input class="form-check-input" type="checkbox" name="IsPrimary" value="true" checked="@domain.IsPrimary" /> Primary</label>
+                        <label class="form-check"><input class="form-check-input" type="checkbox" name="SslEnabled" value="true" checked="@domain.SslEnabled" /> @(managed ? "Enable SSL" : "Check HTTPS")</label>
+                        @if (managed)
+                        {
+                            <label class="form-check"><input class="form-check-input" type="checkbox" name="RedirectHttpToHttps" value="true" checked="@(domain.SslEnabled && domain.RedirectHttpToHttps)" /> Redirect HTTP to HTTPS</label>
+                            <label class="form-check"><input class="form-check-input" type="checkbox" name="RedirectToPrimary" value="true" checked="@domain.RedirectToPrimary" /> Redirect to primary</label>
+                        }
+                    </div>
+                    <div class="col-12">
+                        <label class="form-check"><input class="form-check-input" type="checkbox" name="ConfirmRoutingChange" value="true" /> Confirm a change to the hostname, primary domain, SSL or redirects</label>
+                    </div>
+                    <div class="col-12"><button type="submit" class="btn btn-primary btn-sm">Save domain</button></div>
+                </form>
+                @if (!domain.IsPrimary)
+                {
+                    <form asp-action="RemoveDomain" asp-route-id="@project.Id" asp-route-domainId="@domain.Id" method="post" class="mt-3">
+                        <label class="form-check"><input class="form-check-input" type="checkbox" name="confirmed" value="true" required /> Confirm removal of @domain.HostName</label>
+                        <button type="submit" class="btn btn-outline-danger btn-sm mt-2">Remove domain</button>
+                    </form>
+                }
+            </details>
+        </article>
+    }
+    <div class="border-top pt-3 mt-2">
+        <h3 id="add-domain" class="h5">Add domain</h3>
+        <form asp-action="SaveDomain" asp-route-id="@project.Id" method="post" class="row g-3">
+            <div class="col-lg-6">
+                <label class="form-label" for="new-host">Hostname</label>
+                <input class="form-control" id="new-host" name="HostName" placeholder="app.example.com" maxlength="253" required />
+                @if (managed)
+                {
+                    <small class="text-body-secondary">Wildcard domains require a DNS challenge provider configured on the VPS.</small>
+                }
+            </div>
+            <div class="col-12 d-flex flex-wrap gap-3">
+                <label class="form-check"><input class="form-check-input" type="checkbox" name="IsPrimary" value="true" checked="@(Model.Domains.Count == 0)" /> Make primary</label>
+                <label class="form-check"><input class="form-check-input" type="checkbox" name="SslEnabled" value="true" checked /> @(managed ? "Enable SSL" : "Check HTTPS")</label>
+                @if (managed)
+                {
+                    <label class="form-check"><input class="form-check-input" type="checkbox" name="RedirectHttpToHttps" value="true" checked /> Redirect HTTP to HTTPS</label>
+                    <label class="form-check"><input class="form-check-input" type="checkbox" name="RedirectToPrimary" value="true" /> Redirect to primary</label>
+                }
+            </div>
+            <div class="col-12">
+                <label class="form-check"><input class="form-check-input" type="checkbox" name="ConfirmRoutingChange" value="true" /> Confirm making this domain primary or redirecting it to the primary</label>
+            </div>
+            <div class="col-12"><button type="submit" class="btn btn-primary">Add domain</button></div>
+        </form>
+    </div>
+</section>
+@section Scripts { <script src="~/js/github-picker.js" asp-append-version="true"></script> }

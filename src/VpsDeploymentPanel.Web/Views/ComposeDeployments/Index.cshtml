@@ -1,0 +1,93 @@
+@model VpsDeploymentPanel.Web.Controllers.ComposeDeploymentsView
+@{ ViewData["Title"] = "Compose deployments"; }
+<div class="page-heading">
+    <div><h1>Compose deployments</h1><p>Deploy Docker Compose stacks configured on this VPS.</p></div>
+    <a asp-action="Create" class="btn btn-primary">New Compose stack</a>
+</div>
+@if (!Model.Enabled)
+{
+    <div class="alert alert-info">Enable <code>Deployment__Enabled</code> on the panel to start deployments.</div>
+}
+<div id="deployment-progress" data-pending="@(Model.Profiles.Any(profile => profile.Status?.IsPending == true)
+    || Model.Managed.Any(profile => profile.Job?.State is "Queued" or "Building" or "Activating") ? "true" : "false")">
+    @if (Model.Managed.Count > 0)
+    {
+        <div class="row g-3 mb-4">
+        @foreach (var profile in Model.Managed)
+        {
+            var pending = profile.Job?.State is "Queued" or "Building" or "Activating";
+            <div class="col-lg-6">
+                <section class="panel-card h-100">
+                    <h2>@profile.Name</h2>
+                    <p class="text-break">API @profile.ApiDomain<br />Web @profile.WebDomain</p>
+                    @if (profile.Job is { } job)
+                    {
+                        <p class="mb-1"><strong>@job.State</strong> @(profile.Status?.Stage ?? job.Message)</p>
+                        @if (profile.Status?.Message is { } message && message != job.Message) { <p>@message</p> }
+                        @if (profile.Status?.State == "Failed") { <p class="small">VPS journal unit <code class="text-break">@profile.Status.Unit</code></p> }
+                        @if (job.ApiSha is not null && job.WebSha is not null)
+                        {
+                            <p class="small">API <code>@job.ApiSha[..Math.Min(8, job.ApiSha.Length)]</code> · Web <code>@job.WebSha[..Math.Min(8, job.WebSha.Length)]</code></p>
+                        }
+                    }
+                    else { <p class="text-secondary">Ready to request GitHub builds.</p> }
+                    <div class="d-flex flex-wrap gap-2">
+                        <form asp-action="Deploy" asp-route-id="@profile.Id" method="post">
+                            <button class="btn btn-primary" disabled="@(!Model.Enabled || pending)">Build and deploy</button>
+                        </form>
+                        <a asp-action="Edit" asp-route-id="@profile.Id" class="btn btn-outline-secondary">Stack settings</a>
+                        @if (!pending)
+                        {
+                            <a asp-action="ConfirmDelete" asp-route-id="@profile.Id" class="btn btn-outline-danger">Delete stack</a>
+                        }
+                    </div>
+                </section>
+            </div>
+        }
+        </div>
+    }
+    @if (Model.Error is not null)
+    {
+        <div class="alert alert-warning" role="alert">@Model.Error</div>
+    }
+    else if (Model.Profiles.Count == 0 && Model.Managed.Count == 0)
+    {
+        <section class="panel-card">
+            <h2>No Compose stacks</h2>
+            <p class="mb-0">Create a stack to connect API and web repositories and build them in GitHub Actions.</p>
+        </section>
+    }
+    else
+    {
+        <div class="row g-3">
+        @foreach (var profile in Model.Profiles)
+        {
+            <div class="col-lg-6">
+                <section class="panel-card h-100">
+                    <h2>@profile.Name</h2>
+                    @if (profile.Error is not null)
+                    {
+                        <p class="text-danger mb-0">@profile.Error</p>
+                    }
+                    else
+                    {
+                        <p>@string.Join(", ", profile.Services)</p>
+                        @if (profile.Status is { } status)
+                        {
+                            <p class="mb-1"><strong>@status.State</strong><span class="text-secondary"> · @status.Stage</span></p>
+                            @if (status.Message is not null) { <p>@status.Message</p> }
+                            <p class="small text-secondary">Requested @status.StartedAt.ToString("yyyy-MM-dd HH:mm 'UTC'")</p>
+                            @if (status.State == "Failed") { <p class="small">VPS journal unit <code class="text-break">@status.Unit</code></p> }
+                        }
+                        else { <p class="text-secondary">No deployment requested yet.</p> }
+                        <form asp-action="Start" asp-route-key="@profile.Key" method="post">
+                            <button class="btn btn-primary" disabled="@(!Model.Enabled || profile.Status?.IsPending == true)">Deploy @profile.Name</button>
+                        </form>
+                    }
+                </section>
+            </div>
+        }
+        </div>
+    }
+</div>
+@section Scripts { <script src="~/js/deployment-progress.js" asp-append-version="true"></script> }

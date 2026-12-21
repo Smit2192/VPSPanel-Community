@@ -1,0 +1,46 @@
+@model VpsDeploymentPanel.Web.Controllers.ProjectFilesView
+@{ ViewData["Title"] = "Project files"; var segments = Model.Path.Split('/', StringSplitOptions.RemoveEmptyEntries); }
+<div class="page-heading"><div><span class="eyebrow">PROJECT / FILES</span><h1>@Model.ProjectName</h1><p>Active deployed release. File access is read-only.</p></div></div>
+<section class="panel-card">
+    @if (Model.Components is { } components)
+    {
+        <nav aria-label="Deployment component" class="d-flex flex-wrap gap-2 mb-3">
+        @foreach (var component in components)
+        {
+            <a class="btn @(component.Id == Model.ComponentId ? "btn-primary" : "btn-outline-secondary")" asp-action="Index"
+               asp-route-id="@Model.ProjectId" asp-route-componentId="@component.Id" aria-current="@(component.Id == Model.ComponentId ? "page" : null)"><partial name="_MenuIcon" model='"packages"' />@component.Name</a>
+        }
+        </nav>
+    }
+    <nav aria-label="Folder path" class="mb-3"><a asp-action="Index" asp-route-id="@Model.ProjectId" asp-route-componentId="@Model.ComponentId"><partial name="_MenuIcon" model='"files"' />Files</a>
+        @for (var i = 0; i < segments.Length; i++)
+        {
+            var folder = string.Join('/', segments.Take(i + 1));
+            <span> / </span><a asp-action="Index" asp-route-id="@Model.ProjectId" asp-route-path="@folder" asp-route-componentId="@Model.ComponentId">@segments[i]</a>
+        }
+    </nav>
+    @if (Model.Error is not null) { <div class="alert alert-warning" role="alert">@Model.Error</div> }
+    else if (Model.Content is not null) {
+        <div class="alert alert-info">Changes to the active release may be replaced by the next deployment. A root-only backup is saved before each edit.</div>
+        <form asp-action="Save" asp-route-id="@Model.ProjectId" method="post">
+            <input type="hidden" name="componentId" value="@Model.ComponentId" />
+            <input type="hidden" name="path" value="@Model.Path" />
+            <input type="hidden" name="expectedHash" value="@Model.ContentHash" />
+            <label for="file-content" class="form-label">Edit @segments.LastOrDefault()</label>
+            <textarea id="file-content" name="content" class="form-control font-monospace" rows="24" spellcheck="false" maxlength="131072">@Model.Content</textarea>
+            <button type="submit" class="btn btn-primary mt-3">Save file</button>
+        </form>
+    }
+    else if (Model.Entries.Count == 0) { <p class="text-secondary mb-0">This folder is empty.</p> }
+    else
+    {
+        <div class="table-responsive"><table class="table"><thead><tr><th>Name</th><th>Type</th><th>Size</th></tr></thead><tbody>
+        @foreach (var entry in Model.Entries)
+        {
+            var target = string.IsNullOrEmpty(Model.Path) ? entry.Name : Model.Path + "/" + entry.Name;
+            <tr><td><a asp-action="Index" asp-route-id="@Model.ProjectId" asp-route-path="@target" asp-route-componentId="@Model.ComponentId">@entry.Name</a></td><td>@(entry.IsDirectory ? "Folder" : "File")</td><td>@(entry.IsDirectory ? "" : entry.Size.ToString("N0") + " bytes")</td></tr>
+        }
+        </tbody></table></div>
+        @if (Model.Truncated) { <p class="text-secondary">Showing the first 200 entries.</p> }
+    }
+</section>

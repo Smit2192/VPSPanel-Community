@@ -1,0 +1,70 @@
+@model VpsDeploymentPanel.Web.Controllers.DeploymentPlan
+@{ ViewData["Title"] = "Deploy application"; }
+<p><a asp-controller="ComposeDeployments" asp-action="Index">Deploy a Docker Compose stack</a></p>
+@if (Model.Project.UsesComponentRepositories)
+{
+    <div class="page-heading"><div><h1>Deploy @Model.Project.Name</h1><p>Build and release each component from its own GitHub repository.</p></div><a asp-controller="Projects" asp-action="Deployments" asp-route-id="@Model.Project.Id" class="btn btn-outline-secondary">Deployment history</a></div>
+    <div asp-validation-summary="All" class="text-danger" role="alert"></div>
+    @if (Model.Blockers.Count > 0) { <div class="alert alert-warning"><strong>Deployment setup required</strong><ul class="mb-0">@foreach (var blocker in Model.Blockers) { <li>@blocker</li> }</ul></div> }
+    <div class="row g-3 mb-4">
+    @foreach (var component in Model.Project.Components)
+    {
+        <div class="col-lg-6">
+            <section class="panel-card h-100">
+                <h2>@component.Name</h2>
+                <p class="text-break mb-2">@component.RepositoryUrl</p>
+                <p>Branch <code>@component.Branch</code></p>
+                <form asp-action="Start" asp-route-id="@Model.Project.Id" method="post">
+                    <input type="hidden" name="componentId" value="@component.Id" />
+                    <button class="btn btn-primary" disabled="@(Model.Blockers.Count > 0)">Deploy @component.Name</button>
+                </form>
+                @if (Model.ComponentWorkflows?.TryGetValue(component.Id, out var workflow) == true)
+                {
+                    <details class="mt-3"><summary>Review build workflow</summary><pre class="mt-3 overflow-auto"><code>@workflow</code></pre></details>
+                }
+            </section>
+        </div>
+    }
+    </div>
+    <div class="d-flex flex-wrap gap-3">
+        <a asp-controller="ProjectSettings" asp-action="Index" asp-route-id="@Model.Project.Id" asp-fragment="component-repositories">Edit component repositories and branches</a>
+        <a asp-controller="GitHub" asp-action="Index">Manage GitHub connection</a>
+    </div>
+}
+else
+{
+<div class="page-heading"><div><span class="eyebrow">PROJECT / DEPLOY</span><h1>Deploy @Model.Project.Name</h1><p>@Model.Project.RepositoryUrl · Branch: @Model.Project.Branch</p></div><a asp-controller="Projects" asp-action="Deployments" asp-route-id="@Model.Project.Id" class="btn btn-outline-secondary">Deployment history</a></div>
+@if (Model.ServerBuild)
+{
+<section class="panel-card mb-4"><h2>Build and run on your server</h2><p>The panel fetches the selected commit through the connected GitHub App, builds it on this VPS, and activates the verified output. No GitHub Actions workflow is created or started.</p><p>GitHub App permission: <strong>Contents: Read</strong>. While a VPS build is running, other panel operations wait for it to finish.</p>
+<div asp-validation-summary="All" class="text-danger" role="alert"></div>
+@if (Model.Blockers.Count > 0) { <div class="alert alert-warning"><strong>Deployment setup required</strong><ul class="mb-0">@foreach (var blocker in Model.Blockers) { <li>@blocker</li> }</ul></div> }
+<form asp-action="Start" asp-route-id="@Model.Project.Id" method="post"><button class="btn btn-primary" disabled="@(Model.Blockers.Count > 0)">Deploy now</button></form>
+</section>
+}
+else
+{
+<section class="panel-card mb-4"><h2>Build on GitHub. Run on your server.</h2><p>Prepare this project's server resources, install its managed build workflow, start GitHub Actions, download the successful build and activate it here. The panel makes outbound connections, so this works on both WSL and a live VPS.</p>
+@if (Model.LocalOnly) { <div class="alert alert-info">Local testing: Nginx listens on loopback and serves <strong>http://@(Model.Project.Key).localhost</strong>. This deployment uses HTTP; production HTTPS settings remain unchanged.</div> }
+<p>The action creates or updates <code>.github/workflows/@(VpsDeploymentPanel.Web.Services.GitHubClient.WorkflowName(Model.Project))</code> on the repository's default branch and the selected deployment branch. It changes only this project's managed workflow; an existing unmanaged file is never overwritten.</p><p>App permissions: <strong>Contents, Workflows, Actions → Read &amp; write</strong>. Install/approve these permissions in GitHub and reconnect your account. No FTP secrets need to be added to GitHub.</p>
+<div asp-validation-summary="All" class="text-danger" role="alert"></div>
+@if (Model.Blockers.Count > 0) { <div class="alert alert-warning"><strong>Deployment setup required</strong><ul class="mb-0">@foreach (var blocker in Model.Blockers) { <li>@blocker</li> }</ul></div> }
+<form asp-action="Start" asp-route-id="@Model.Project.Id" method="post"><button class="btn btn-primary" disabled="@(Model.Blockers.Count > 0)">Deploy now</button></form>
+</section>
+}
+<section class="panel-card mb-4"><h2>Automatic deployment</h2><p>Check <strong>@Model.Project.Branch</strong> for new commits every minute while the panel is running. Multiple pushes during a build are combined into a deployment of the latest branch head. The administrator who enables this setting authorizes each request.</p>
+@if (Model.Automation is { } automation) {
+    <div class="alert alert-info">Enabled for @automation.Branch. @automation.Message Last checked (UTC): @(automation.CheckedAt?.UtcDateTime.ToString("g") ?? "Waiting")</div>
+    <form asp-action="Automation" asp-route-id="@Model.Project.Id" method="post"><input type="hidden" name="enabled" value="false" /><button class="btn btn-outline-danger">Disable automatic deployment</button></form>
+} else {
+    <p>Currently disabled. Enabling records the current commit; the next new commit starts a deployment. Use Deploy now for the current code.</p>
+    <form asp-action="Automation" asp-route-id="@Model.Project.Id" method="post"><input type="hidden" name="enabled" value="true" /><button class="btn btn-outline-primary" disabled="@(Model.Blockers.Count > 0)">Enable automatic deployment</button></form>
+}
+<p class="mt-3 mb-0"><a asp-controller="Projects" asp-action="EnvironmentVariables" asp-route-id="@Model.Project.Id">Manage runtime environment variables and required names</a></p>
+</section>
+@if (!Model.ServerBuild) { <details class="panel-card"><summary>Review the workflow before deploying</summary><pre class="mt-3 overflow-auto"><code>@Model.Workflow</code></pre></details> }
+@if (Model.Project.Components.Count == 2 && Model.Project.Strategy != DeploymentStrategy.AspNetCoreHostedReact)
+{
+    <p class="mt-3"><a asp-controller="ProjectSettings" asp-action="Index" asp-route-id="@Model.Project.Id" asp-fragment="component-repositories">Set up separate repositories for the two components</a></p>
+}
+}

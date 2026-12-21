@@ -1,0 +1,24 @@
+﻿@model VpsDeploymentPanel.Web.Controllers.PanelSettingsInput
+@{ ViewData["Title"] = "Settings"; }
+<div class="page-heading"><div><p class="eyebrow">ADMINISTRATION</p><h1>Settings</h1><p>Manage panel deployment limits and open related server settings.</p></div></div>
+<section class="panel-card p-4 mb-4">
+    <div class="settings-section-heading"><div><span class="eyebrow">DEPLOYMENT</span><h2 class="h5 mt-2">Build artifact limit</h2><p>Control the maximum GitHub build artifact downloaded to this VPS.</p></div><span class="status-pill">Current: @Model.MaxArtifactMiB MiB</span></div>
+    <form asp-action="Index" method="post">
+        <div class="mb-3" style="max-width:20rem">
+            <label asp-for="MaxArtifactMiB" class="form-label">Maximum artifact size (MiB)</label>
+            <input asp-for="MaxArtifactMiB" class="form-control" type="number" min="@ArtifactSizeLimits.MinimumMiB" max="@ArtifactSizeLimits.MaximumMiB" step="1" required />
+            <span asp-validation-for="MaxArtifactMiB" class="text-danger"></span>
+            <div class="form-text">Choose @ArtifactSizeLimits.MinimumMiB to @ArtifactSizeLimits.MaximumMiB MiB. The default is @ArtifactSizeLimits.DefaultMiB MiB.</div>
+        </div>
+        <button class="btn btn-primary" type="submit">Save settings</button>
+    </form>
+</section>
+<section class="panel-card p-4">
+    <div class="settings-section-heading"><div><span class="eyebrow">PANEL OPERATIONS</span><h2 class="h5 mt-2">Manage the workspace</h2><p>Open each area to change its settings.</p></div></div>
+    <div class="settings-link-grid">
+        <a asp-controller="Monitoring" asp-action="Settings"><strong>Monitoring</strong><span>Collection intervals, retention and alert thresholds.</span><span aria-hidden="true">&rarr;</span></a>
+        <a asp-controller="Notifications" asp-action="Index"><strong>Email alerts</strong><span>SMTP delivery and notification settings.</span><span aria-hidden="true">&rarr;</span></a>
+        <a asp-controller="Backups" asp-action="Index"><strong>Backup &amp; recovery</strong><span>Export and restore the panel's data.</span><span aria-hidden="true">&rarr;</span></a>
+        <a asp-controller="Users" asp-action="Index"><strong>Users &amp; access</strong><span>Manage administrator accounts and permissions.</span><span aria-hidden="true">&rarr;</span></a>
+    </div>
+</section>

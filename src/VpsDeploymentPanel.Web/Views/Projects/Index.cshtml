@@ -1,0 +1,72 @@
+﻿@model IReadOnlyList<VpsDeploymentPanel.Web.Models.DeploymentProject>
+@{ ViewData["Title"] = "Projects"; }
+
+@if (TempData["ArchiveFileName"] is string archiveFileName)
+{
+    <div class="alert alert-success d-flex align-items-center justify-content-between gap-3" role="status">
+        <span>The project backup will expire in seven days.</span>
+        <a class="btn btn-sm btn-success" href="@Url.Action("DownloadArchive", "Projects", new { fileName = archiveFileName })">Download backup</a>
+    </div>
+}
+
+<div class="page-heading project-index-heading">
+    <div class="page-heading-copy">
+        <span class="eyebrow">WORKSPACE / PROJECTS</span>
+        <h1>Your projects</h1>
+        <p>Open a project to manage its deployments, domains, environment and files.</p>
+    </div>
+    <div class="project-index-actions">
+        <a asp-controller="ProjectImport" asp-action="Index" class="btn btn-outline-primary">Import configuration</a>
+        <a asp-action="ExportConfiguration" class="btn btn-outline-secondary">Export configuration</a>
+        <a asp-action="Create" class="btn btn-primary"><span aria-hidden="true">+</span> New project</a>
+    </div>
+</div>
+
+@if (Model.Count == 0)
+{
+    <section class="panel-card empty-projects">
+        <div class="empty-projects-mark" aria-hidden="true">+</div>
+        <span class="eyebrow">GET STARTED</span>
+        <h2>Bring your first project into the workspace</h2>
+        <p>Connect a repository, define its runtime components, and prepare a repeatable deployment.</p>
+        <a asp-action="Create" class="btn btn-primary">Create a project</a>
+    </section>
+}
+else
+{
+    <section class="project-directory" aria-label="Projects">
+        @if (Model.Count > 1)
+        {
+            <div class="project-directory-toolbar">
+                <p id="projectResults" role="status">@Model.Count projects</p>
+                <div class="project-filters" data-project-filters>
+                    <div class="project-search"><label for="projectSearch" class="visually-hidden">Find a project</label><input id="projectSearch" type="search" class="form-control" placeholder="Search projects" /></div>
+                    <div><label for="projectEnvironment" class="visually-hidden">Environment</label><select id="projectEnvironment" class="form-select"><option value="">All environments</option>@foreach (var environment in Model.Select(p => p.Environment).Distinct().Order()) { <option value="@environment">@environment</option> }</select></div>
+                    <div><label for="projectSort" class="visually-hidden">Sort by</label><select id="projectSort" class="form-select"><option value="newest">Newest first</option><option value="name">Name A-Z</option></select></div>
+                </div>
+            </div>
+        }
+        <div class="project-grid" id="projectGrid">
+            @foreach (var project in Model)
+            {
+                <article class="project-card" data-name="@project.Name" data-domain="@project.Domain" data-key="@project.Key" data-environment="@project.Environment" data-created="@project.CreatedAt.ToUnixTimeMilliseconds()">
+                    <div class="project-card-identity">
+                        <span class="project-monogram" aria-hidden="true">@project.Name[..1].ToUpperInvariant()</span>
+                        <div><h2>@project.Name</h2><span class="project-card-key">@project.Key</span></div>
+                    </div>
+                    <div class="project-card-facts">
+                        <div><span>Domain</span><a href="@(project.SslEnabled ? "https" : "http")://@project.Domain" target="_blank" rel="noopener noreferrer">@project.Domain <span aria-hidden="true">&nearr;</span></a></div>
+                        <div><span>Environment</span><strong>@project.Environment</strong></div>
+                        <div><span>Components</span><strong>@project.Components.Count</strong></div>
+                        <div><span>HTTPS</span><strong>@(project.SslEnabled ? "Configured" : "Not configured")</strong></div>
+                    </div>
+                    <a asp-action="Details" asp-route-id="@project.Id" class="btn btn-primary project-open">Manage project <span aria-hidden="true">&rarr;</span></a>
+                </article>
+            }
+        </div>
+        @if (Model.Count > 1)
+        {
+            <div id="projectNoResults" class="empty-state" hidden><h2 class="h6">No matching projects</h2><p>Try a different name or environment.</p><button type="button" id="resetProjectFilters" class="btn btn-outline-secondary">Clear filters</button></div>
+        }
+    </section>
+}

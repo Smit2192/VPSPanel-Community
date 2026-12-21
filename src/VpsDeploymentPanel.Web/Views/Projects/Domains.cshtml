@@ -1,0 +1,23 @@
+@model VpsDeploymentPanel.Web.ViewModels.ProjectDomainsView
+@{ ViewData["Title"] = "Domains & SSL"; }
+<div class="page-heading"><div><span class="eyebrow">PROJECT / DOMAINS &amp; SSL</span><h1>@Model.Project.Name</h1><p>Live certificate checks against this VPS's local Nginx host. Public DNS reachability is separate.</p></div><a asp-controller="ProjectSettings" asp-action="Index" asp-route-id="@Model.Project.Id" asp-fragment="domains-heading" class="btn btn-outline-primary">Manage domains and SSL</a></div>
+<section class="panel-card mb-4"><h2>Domains</h2><div class="table-responsive"><table class="table"><thead><tr><th>Hostname</th><th>Purpose</th><th>DNS verification</th><th>Panel certificate</th><th>Live HTTPS</th><th>Served certificate expires (UTC)</th></tr></thead><tbody>
+@foreach (var domain in Model.Domains)
+{
+    <tr>
+        <td>@domain.HostName</td><td>@(domain.Primary ? "Primary website" : "Additional / API domain")</td>
+        <td>@(domain.DnsVerifiedAt?.UtcDateTime.ToString("g") ?? "Not recorded")</td>
+        <td>
+            @(domain.Certificate?.Status ?? "Not recorded")
+            @if (domain.Certificate?.LastSafeError is { Length: > 0 } error)
+            {
+                <small class="d-block text-danger">@error</small>
+            }
+        </td>
+        <td>@domain.LiveHttps.Ssl · @domain.LiveHttps.Website
+            @if (domain.LiveHttps.Ssl == "Error") { <small class="d-block text-danger">@domain.LiveHttps.Detail</small> }
+        </td>
+        <td>@(domain.LiveHttps.ExpiresAt?.UtcDateTime.ToString("g") ?? "—")</td>
+    </tr>
+}
+</tbody></table></div></section>

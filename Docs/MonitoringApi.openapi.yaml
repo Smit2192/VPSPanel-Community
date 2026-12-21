@@ -1,0 +1,157 @@
+openapi: 3.1.0
+info:
+  title: VPS Panel Monitoring API
+  version: 1.0.0
+  description: >-
+    Administrator-only monitoring endpoints used by the panel UI. All routes
+    require the authenticated ASP.NET Identity administrator cookie. This API
+    does not expose raw logs; the log stream reports collector availability.
+servers:
+  - url: /
+security:
+  - panelCookie: []
+paths:
+  /api/monitoring/system:
+    get:
+      operationId: getSystemMetrics
+      summary: Get bounded host metric history
+      parameters:
+        - name: range
+          in: query
+          required: false
+          schema: { type: string, enum: [1h, 24h, 7d, 30d], default: 1h }
+      responses:
+        '200':
+          description: Latest host-wide sample and at most 500 time-bucketed history points.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemMetricsResponse' }
+        '400': { description: Unsupported time range. }
+        '401': { description: Administrator sign-in required. }
+        '403': { description: Administrator role required. }
+        '429': { description: Monitoring API rate limit exceeded. }
+  /api/monitoring/alerts:
+    get:
+      operationId: getActiveMonitoringAlerts
+      summary: Get the five most recently updated active alerts
+      responses:
+        '200':
+          description: Active alert summary list.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 5
+                items: { $ref: '#/components/schemas/AlertSummary' }
+        '401': { description: Administrator sign-in required. }
+        '403': { description: Administrator role required. }
+        '429': { description: Monitoring API rate limit exceeded. }
+  /api/monitoring/projects/{id}:
+    get:
+      operationId: getProjectMonitoring
+      summary: Get health checks, service status, recent deployments, and alerts for one project
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Project-scoped monitoring view.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectMonitoringResponse' }
+        '401': { description: Administrator sign-in required. }
+        '403': { description: Administrator role required. }
+        '404': { description: Project not found. }
+        '429': { description: Monitoring API rate limit exceeded. }
+  /api/monitoring/projects/{id}/logs/stream:
+    get:
+      operationId: streamProjectLogs
+      summary: Open a bounded Server-Sent Events connection for a project
+      description: >-
+        Connections are limited to four concurrent streams per caller and close
+        after five minutes. Until a restricted Ubuntu log collector is configured,
+        managed journals emit `ready` and `log` events every five seconds; `unavailable` ends unsupported streams.
+        The endpoint does not delete, return, or expose host log files.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: SSE stream; first event may indicate unavailable collection.
+          content:
+            text/event-stream:
+              schema: { type: string }
+              examples:
+                unavailable:
+                  value: |-
+                    event: unavailable
+                    data: {"message":"Project log collection requires the restricted Ubuntu collector, which is not configured."}
+        '401': { description: Administrator sign-in required. }
+        '403': { description: Administrator role required. }
+        '404': { description: Project not found. }
+        '429': { description: Concurrent stream limit exceeded. }
+components:
+  securitySchemes:
+    panelCookie:
+      type: apiKey
+      in: cookie
+      name: .AspNetCore.Identity.Application
+  schemas:
+    SystemMetricsResponse:
+      type: object
+      required: [isStale, points]
+      properties:
+        latest: { $ref: '#/components/schemas/SystemMetricSnapshot' }
+        lastUpdatedAt: { type: string, format: date-time, nullable: true }
+        isStale: { type: boolean }
+        unavailableReason: { type: string, nullable: true }
+        points:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/SystemMetricSnapshot' }
+    SystemMetricSnapshot:
+      type: object
+      properties:
+        collectedAt: { type: string, format: date-time }
+        cpuUsagePercent: { type: number, nullable: true }
+        memoryUsedBytes: { type: integer, format: int64, nullable: true }
+        memoryTotalBytes: { type: integer, format: int64, nullable: true }
+        diskUsedBytes: { type: integer, format: int64, nullable: true }
+        diskAvailableBytes: { type: integer, format: int64, nullable: true }
+        diskTotalBytes: { type: integer, format: int64, nullable: true }
+        diskUsagePercent: { type: number, nullable: true }
+        diskReadBytesPerSecond: { type: number, nullable: true }
+        diskWriteBytesPerSecond: { type: number, nullable: true }
+        diskUtilizationPercent: { type: number, nullable: true }
+        networkReceiveBytesPerSecond: { type: number, nullable: true }
+        networkSendBytesPerSecond: { type: number, nullable: true }
+        uptimeSeconds: { type: integer, format: int64, nullable: true }
+        loadAverage1: { type: number, nullable: true }
+        loadAverage5: { type: number, nullable: true }
+        loadAverage15: { type: number, nullable: true }
+        collectionError: { type: string, nullable: true }
+    AlertSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        projectId: { type: string, format: uuid, nullable: true }
+        category: { type: string }
+        severity: { type: string }
+        summary: { type: string }
+        updatedAt: { type: string, format: date-time }
+    ProjectMonitoringResponse:
+      type: object
+      properties:
+        projectId: { type: string, format: uuid }
+        projectName: { type: string }
+        status: { type: string, enum: [Healthy, Degraded, Unhealthy, Unknown] }
+        lastSuccessfulCheck: { type: string, format: date-time, nullable: true }
+        healthChecks: { type: array, items: { type: object } }
+        metrics: { type: array, items: { type: object } }
+        services: { type: array, items: { type: object } }
+        recentDeployments: { type: array, items: { type: object } }
+        alerts: { type: array, items: { type: object } }

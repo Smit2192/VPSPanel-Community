@@ -1,0 +1,26 @@
+@model VpsDeploymentPanel.Web.ViewModels.ComposeImageInput
+<section class="panel-card h-100" data-repository-source data-detection-technology="Docker">
+    <h2>@ViewData["ServiceName"]</h2>
+    <div class="row g-3">
+        <div class="col-12"><label asp-for="RepositoryUrl" class="form-label">GitHub repository</label><input asp-for="RepositoryUrl" type="url" class="form-control" required data-detection-repository /></div>
+        <div class="col-sm-6"><label asp-for="Branch" class="form-label">Branch</label><input asp-for="Branch" class="form-control" required data-detection-branch /></div>
+        <div class="col-sm-6"><label asp-for="Domain" class="form-label">Domain</label><input asp-for="Domain" class="form-control" required /></div>
+        <partial name="_RepositoryDetection" model="Html.IdFor(model => model.RepositoryUrl)" />
+        <div class="col-sm-6"><label asp-for="SourceDirectory" class="form-label">Build context</label><input asp-for="SourceDirectory" class="form-control" required data-detected-field="sourceDirectory" /></div>
+        <div class="col-sm-6"><label asp-for="Dockerfile" class="form-label">Dockerfile inside context</label><input asp-for="Dockerfile" class="form-control" required data-detected-field="projectFile" /></div>
+        <div class="col-sm-6"><label asp-for="HostPort" class="form-label">VPS port</label><input asp-for="HostPort" class="form-control" required /></div>
+        <div class="col-sm-6"><label asp-for="ContainerPort" class="form-label">Container port</label><input asp-for="ContainerPort" class="form-control" required data-detected-field="port" /></div>
+        <div class="col-sm-6"><label asp-for="ReadinessPath" class="form-label">Readiness path</label><input asp-for="ReadinessPath" class="form-control" required /></div>
+        <div class="col-sm-6"><label asp-for="ReadinessStatus" class="form-label">Expected JSON status</label><input asp-for="ReadinessStatus" class="form-control" /><div class="form-text">Leave blank to check only HTTP 200.</div></div>
+        <div class="col-12"><label asp-for="BuildArguments" class="form-label">Public Docker build arguments</label><textarea asp-for="BuildArguments" class="form-control font-monospace" rows="2" spellcheck="false"></textarea><div class="form-text">KEY=value lines are saved in the GitHub workflow, including public Next.js settings.</div></div>
+        <div class="col-12"><label asp-for="Environment" class="form-label">Runtime environment</label><textarea asp-for="Environment" class="form-control font-monospace" rows="4" autocomplete="off" spellcheck="false"></textarea><div class="form-text">KEY=value lines are stored encrypted. Set the application to listen on <code>0.0.0.0</code> inside the container. Blank updates keep saved values.</div></div>
+        <details class="col-12">
+            <summary>Docker overrides</summary>
+            <div class="row g-3 mt-1">
+                <div class="col-12"><label asp-for="BuildTarget" class="form-label">Dockerfile build target</label><input asp-for="BuildTarget" class="form-control" /></div>
+                <div class="col-md-6"><label asp-for="Command" class="form-label">Command as JSON array</label><input asp-for="Command" class="form-control font-monospace" /></div>
+                <div class="col-md-6"><label asp-for="Entrypoint" class="form-label">Entrypoint as JSON array</label><input asp-for="Entrypoint" class="form-control font-monospace" /></div>
+            </div>
+        </details>
+    </div>
+</section>

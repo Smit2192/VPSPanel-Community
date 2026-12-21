@@ -1,0 +1,20 @@
+@{
+    var controller = ViewContext.RouteData.Values["controller"]?.ToString();
+    var action = ViewContext.RouteData.Values["action"]?.ToString();
+    var hasProject = Guid.TryParse(ViewContext.RouteData.Values["id"]?.ToString(), out var projectId);
+    var projectPage = controller == "Projects" && action is "Details" or "Deployments" or "Domains" or "Access" or "EnvironmentVariables" or "FtpCredentials" or "CiCd" or "Packages"
+        || controller == "Monitoring" && action is "Project" or "Logs" || controller == "Deployment" || controller == "ProjectFiles" || controller == "ProjectDatabases";
+}
+@if (User.IsInRole("Administrators") && hasProject && projectPage)
+{
+    <nav class="section-nav project-tabs" aria-label="Project navigation"><div class="section-nav-links">
+        <a asp-controller="Projects" asp-action="Details" asp-route-id="@projectId" class="section-nav-link @(action == "Details" ? "active" : "")" aria-current="@(action == "Details" ? "page" : null)"><partial name="_MenuIcon" model='"overview"' />Overview</a>
+        <a asp-controller="Projects" asp-action="Deployments" asp-route-id="@projectId" class="section-nav-link @(action == "Deployments" || controller == "Deployment" ? "active" : "")" aria-current="@(action == "Deployments" || controller == "Deployment" ? "page" : null)"><partial name="_MenuIcon" model='"deployments"' />Deployments</a>
+        <a asp-controller="Projects" asp-action="Domains" asp-route-id="@projectId" class="section-nav-link @(action == "Domains" ? "active" : "")" aria-current="@(action == "Domains" ? "page" : null)"><partial name="_MenuIcon" model='"domains"' />Domains &amp; SSL</a>
+        <a asp-controller="Projects" asp-action="EnvironmentVariables" asp-route-id="@projectId" class="section-nav-link @(action == "EnvironmentVariables" ? "active" : "")"><partial name="_MenuIcon" model='"environment"' />Environment</a>
+        <a asp-controller="ProjectFiles" asp-action="Index" asp-route-id="@projectId" class="section-nav-link @(controller == "ProjectFiles" ? "active" : "")"><partial name="_MenuIcon" model='"files"' />Files</a>
+        <a asp-controller="ProjectDatabases" asp-action="Index" asp-route-id="@projectId" class="section-nav-link @(controller == "ProjectDatabases" ? "active" : "")"><partial name="_MenuIcon" model='"databases"' />Databases</a>
+        <a asp-controller="Monitoring" asp-action="Project" asp-route-id="@projectId" class="section-nav-link @(controller == "Monitoring" ? "active" : "")"><partial name="_MenuIcon" model='"monitoring"' />Monitoring</a>
+        <a asp-controller="Projects" asp-action="Access" asp-route-id="@projectId" class="section-nav-link @(action == "Access" ? "active" : "")"><partial name="_MenuIcon" model='"access"' />Access</a>
+    </div></nav>
+}

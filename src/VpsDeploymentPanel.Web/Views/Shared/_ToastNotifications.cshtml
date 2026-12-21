@@ -1,0 +1,30 @@
+@{
+    var toastItems = new List<(string Type, string Title, string Message)>();
+    foreach (var key in new[] { "Success", "Notice", "Error", "Warning" })
+    {
+        if (TempData[key] is string message && !string.IsNullOrWhiteSpace(message))
+            toastItems.Add((key == "Error" ? "danger" : key == "Warning" ? "warning" : key == "Notice" ? "info" : "success", key == "Error" ? "Error" : key == "Warning" ? "Warning" : key == "Notice" ? "Notice" : "Success", message));
+    }
+    var validationErrors = ViewContext.ViewData.ModelState.Values
+        .SelectMany(value => value.Errors)
+        .Select(error => string.IsNullOrWhiteSpace(error.ErrorMessage) ? "The submitted value is invalid." : error.ErrorMessage)
+        .Distinct()
+        .ToArray();
+    foreach (var error in validationErrors)
+        toastItems.Add(("danger", "Please check the form", error));
+}
+@if (toastItems.Count > 0)
+{
+    <div class="toast-container position-fixed top-0 end-0 p-3 app-toast-container" aria-live="polite" aria-atomic="true">
+        @foreach (var toast in toastItems)
+        {
+            <div class="toast app-toast" role="alert" aria-live="assertive" aria-atomic="true" data-bs-delay="6000">
+                <div class="toast-header">
+                    <strong class="me-auto text-@toast.Type">@toast.Title</strong>
+                    <button type="button" class="btn-close" data-bs-dismiss="toast" aria-label="Close"></button>
+                </div>
+                <div class="toast-body">@toast.Message</div>
+            </div>
+        }
+    </div>
+}

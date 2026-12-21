@@ -1,0 +1,11 @@
+@model string
+<div class="col-12" data-repository-detection hidden>
+    <button type="button" class="btn btn-sm btn-outline-primary" data-detect-application>Detect application</button>
+    <p class="form-text mb-0" role="status" data-detection-status></p>
+    <div class="mt-2" data-detection-preview hidden>
+        <label for="@(Model)-detected-application" class="form-label">Detected application</label>
+        <select id="@(Model)-detected-application" class="form-select" data-detected-application></select>
+        <p class="form-text" data-detection-note></p>
+        <button type="button" class="btn btn-sm btn-outline-primary" data-apply-detection>Apply settings</button>
+    </div>
+</div>

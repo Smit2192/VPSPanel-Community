@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>aspnet-VpsDeploymentPanel.Web-d8f16331-742e-4657-984b-5620560031af</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Diagnostics.EntityFrameworkCore" Version="10.0.9" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.9" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.UI" Version="10.0.9" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.9" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.9" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../../scripts/vps-panel-monitoring-helper" Link="vps-panel-monitoring-helper" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../scripts/install-panel.sh" Link="install-panel.sh" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../scripts/activate-panel-ip-cert.sh" Link="activate-panel-ip-cert.sh" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../scripts/install-artifact-deployment.sh" Link="install-artifact-deployment.sh" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../scripts/vps-panel-snapshot-helper" Link="vps-panel-snapshot-helper" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../scripts/vps-panel-helper" Link="vps-panel-helper" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

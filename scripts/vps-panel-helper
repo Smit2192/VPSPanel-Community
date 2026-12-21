@@ -1,0 +1,3002 @@
+#!/usr/bin/env python3
+"""Fixed-operation, root-owned provisioning helper for the VPS Deployment Panel."""
+import fcntl
+import hashlib
+import http.client
+import ipaddress
+import getpass
+import grp
+import json
+import os
+import pwd
+import re
+import select
+import signal
+import socket
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import traceback
+import uuid
+import urllib.request
+import zipfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path('/srv/vps-panel')
+FTP_ROOT = ROOT / 'ftp'
+APP_ROOT = ROOT / 'apps'
+DEPLOY_STATE = ROOT / 'state'
+VSFTPD_CONF = Path('/etc/vsftpd.conf')
+VSFTPD_USER_CONF = Path('/etc/vsftpd_user_conf')
+NGINX_AVAILABLE = Path('/etc/nginx/sites-available')
+NGINX_ENABLED = Path('/etc/nginx/sites-enabled')
+SYSTEMD = Path('/etc/systemd/system')
+ACME_WEBROOT = Path('/var/www/certbot')
+ACME_ROOT = Path('/etc/letsencrypt')
+MAINTENANCE_PAGE = Path('/var/www/vps-panel/maintenance.html')
+DNS_CHALLENGE = Path('/etc/vps-panel/acme-dns')
+SITE_BACKUPS = Path('/etc/nginx/vps-panel-backups')
+LIB = Path('/usr/local/lib/vps-panel')
+ARCHIVE_ROOT = ROOT / 'archives'
+ARTIFACT_ROOT = Path('/var/lib/vps-panel/artifacts')
+ARTIFACT_MIB = 1024 * 1024
+MIN_ARTIFACT_MIB = 16
+MAX_ARTIFACT_MIB = 2000
+DEFAULT_ARTIFACT_MIB = MAX_ARTIFACT_MIB
+COMPOSE_PROFILES = Path('/etc/vps-panel/compose.d')
+COMPOSE_STATE = Path('/var/lib/vps-panel/compose')
+COMPOSE_LAUNCH_TIMEOUT = 20
+MANAGED_COMPOSE = ROOT / 'managed-compose'
+LOCK_ROOT = Path('/run/lock')
+KEY_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$')
+USER_RE = re.compile(r'^ftp_[a-z0-9]{1,12}_[a-f0-9]{8}$')
+DOMAIN_RE = re.compile(r'^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$', re.IGNORECASE | re.ASCII)
+SHA_RE = re.compile(r'^[a-f0-9]{40}$')
+HELPER_LOG = Path('/var/log/vps-panel-helper.log')
+REQUEST_REDACTIONS = []
+MAINTENANCE_HTML = '''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><meta name="robots" content="noindex,nofollow">
+<title>Site update in progress</title>
+<style>
+:root{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#f4f7fb;background:#0e1726}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;overflow:hidden;background:radial-gradient(circle at 50% 38%,#1a2b43 0,#0e1726 52%)}
+main{position:relative;width:min(100% - 2rem,38rem);padding:3.5rem 2rem;text-align:center;isolation:isolate}
+.halo{position:absolute;z-index:-1;inset:0;border-radius:50%;background:#3b82f6;filter:blur(90px);opacity:.1;animation:breathe 5s ease-in-out infinite}
+.symbol{position:relative;display:grid;place-items:center;width:88px;height:88px;margin:0 auto 2rem;border:1px solid #466383;border-radius:24px;background:#17263a;box-shadow:0 20px 60px #0004;animation:float 4s ease-in-out infinite}
+.symbol svg{width:46px;height:46px;fill:none;stroke:#93c5fd;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.symbol .spark{stroke:#fff;animation:twinkle 2.5s ease-in-out infinite}
+.eyebrow{margin:0 0 .85rem;color:#93c5fd;font-size:.75rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase}
+h1{margin:0;font-size:clamp(2rem,5vw,3rem);line-height:1.15;letter-spacing:-.035em}
+.description{max-width:32rem;margin:1.25rem auto 0;color:#b9c8da;font-size:1.05rem;line-height:1.65}
+.progress{height:3px;max-width:15rem;margin:2.4rem auto 0;overflow:hidden;border-radius:99px;background:#31445d}
+.progress span{display:block;width:35%;height:100%;border-radius:inherit;background:#60a5fa;animation:travel 2.4s ease-in-out infinite}
+.foot{margin:1.1rem 0 0;color:#8da3bd;font-size:.85rem}
+@keyframes float{50%{transform:translateY(-7px)}}@keyframes breathe{50%{opacity:.2;transform:scale(1.08)}}
+@keyframes twinkle{50%{opacity:.3}}@keyframes travel{0%{transform:translateX(-105%)}100%{transform:translateX(390%)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important}.progress span{width:100%}}
+</style>
+</head>
+<body><main><div class="halo" aria-hidden="true"></div>
+<div class="symbol" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M13 32h22M16 27l-3 5 3 5M32 27l3 5-3 5M24 9v13M18 16l6 6 6-6"/><path class="spark" d="M10 13h4m-2-2v4M36 10h4m-2-2v4"/></svg></div>
+<p class="eyebrow">Update in progress</p><h1>We're getting this site ready</h1>
+<p class="description">This site is temporarily unavailable while an update is in progress. Please check back shortly.</p>
+<div class="progress" aria-hidden="true"><span></span></div><p class="foot">Thanks for your patience</p>
+</main></body></html>
+'''
+
+class SafeProvisioningError(Exception):
+    def __init__(self, code, stage, message):
+        super().__init__(message)
+        self.code, self.stage, self.message = code, stage, message
+
+def run(args, *, input_text=None, check=True, timeout=120):
+    try:
+        return subprocess.run(args, input=input_text, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, check=check, timeout=timeout)
+    except subprocess.CalledProcessError as exc:
+        raise SafeProvisioningError('command-failed', 'Applying VPS configuration',
+                                    'A required system service rejected the configuration.') from exc
+
+def atomic_write(path, data, mode=0o640):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix='.' + path.name + '.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp_name, mode)
+        os.chown(temp_name, 0, 0)
+        os.replace(temp_name, path)
+    finally:
+        try: os.unlink(temp_name)
+        except FileNotFoundError: pass
+
+def ensure_root():
+    if os.geteuid() != 0:
+        raise SafeProvisioningError('root-required', 'Checking helper permissions', 'The VPS helper must run as root.')
+
+def validate_request(req, *, reconfigure=False):
+    if req.get('operation') != ('reconfigureProject' if reconfigure else 'reconcileProject'):
+        raise SafeProvisioningError('unsupported-operation', 'Validating request', 'This helper operation is not supported.')
+    key = req.get('projectKey', '')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+        raise SafeProvisioningError('invalid-project-key', 'Validating request', 'The project key is invalid.')
+    project_id = req.get('projectId', '')
+    if not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id):
+        raise SafeProvisioningError('invalid-project-id', 'Validating request', 'The project identifier is invalid.')
+    if not DOMAIN_RE.fullmatch(req.get('domain', '')):
+        raise SafeProvisioningError('invalid-domain', 'Validating request', 'The project domain is invalid.')
+    api_domain = req.get('apiSubdomain')
+    if api_domain and not DOMAIN_RE.fullmatch(api_domain):
+        raise SafeProvisioningError('invalid-domain', 'Validating request', 'The API subdomain is invalid.')
+    additional = req.get('additionalDomains') or []
+    if not isinstance(additional, list) or len(additional) > 20 or any(not isinstance(host, str) or not DOMAIN_RE.fullmatch(host) for host in additional):
+        raise SafeProvisioningError('invalid-domain', 'Validating request', 'Additional domains are invalid.')
+    all_hosts = [req['domain']] + ([api_domain] if api_domain else []) + additional
+    if len({host.lower() for host in all_hosts}) != len(all_hosts):
+        raise SafeProvisioningError('duplicate-domain', 'Validating request', 'Project domains must be unique.')
+    username, password = req.get('ftpUsername', ''), req.get('ftpPassword', '')
+    ftp_key = ''.join(char for char in key if char.isascii() and char.isalnum())[:12]
+    expected_username = f"ftp_{ftp_key}_{project_id.replace('-', '')[:8]}"
+    if not isinstance(username, str) or not USER_RE.fullmatch(username) or username != expected_username:
+        raise SafeProvisioningError('invalid-ftp-user', 'Validating request', 'The generated FTP username is invalid.')
+    if not reconfigure and (not isinstance(password, str) or not 32 <= len(password) <= 128 or not re.fullmatch(r'[A-Za-z0-9_-]+', password)):
+        raise SafeProvisioningError('invalid-ftp-password', 'Validating request', 'The generated FTP password is invalid.')
+    retention = req.get('rollbackRetention', 5)
+    if type(retention) is not int or not 1 <= retention <= 100:
+        raise SafeProvisioningError('invalid-retention', 'Validating request', 'Release retention must be between 1 and 100.')
+    environment = req.get('environmentVariables', {})
+    if not isinstance(environment, dict) or len(environment) > 200:
+        raise SafeProvisioningError('invalid-environment', 'Validating environment', 'Environment variables must be a map with at most 200 entries.')
+    for name, value in environment.items():
+        if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}', name) or not isinstance(value, str) or len(value) > 8192 or '\n' in value or '\r' in value or '\x00' in value:
+            raise SafeProvisioningError('invalid-environment', 'Validating environment', 'An environment variable name or value is invalid.')
+    components = req.get('components')
+    if not isinstance(components, list) or not 1 <= len(components) <= 2:
+        raise SafeProvisioningError('invalid-components', 'Validating request', 'The project must contain one or two components.')
+    for component in components:
+        if not isinstance(component.get('hostsReact', False), bool):
+            raise SafeProvisioningError('invalid-frontend-hosting', 'Validating request', 'Frontend hosting must be true or false.')
+        if component.get('technology') not in ('AspNetCore', 'Node', 'Docker', 'NextJs', 'React', 'Static', 'Php'):
+            raise SafeProvisioningError('unsupported-technology', 'Validating request', 'The component technology is unsupported.')
+        destination = component.get('deploymentDestination', '')
+        if not isinstance(destination, str) or (destination != '.' and not re.fullmatch(r'[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*', destination)):
+            raise SafeProvisioningError('invalid-destination', 'Validating request', 'A component destination is invalid.')
+        port = component.get('port')
+        if component.get('technology') in ('AspNetCore', 'Node', 'Docker', 'NextJs') and (not isinstance(port, int) or not 1 <= port <= 65535):
+            raise SafeProvisioningError('invalid-port', 'Validating request', 'A service component requires a valid local port.')
+        entry = component.get('entryPoint')
+        if component.get('technology') == 'AspNetCore' and (not isinstance(entry, str) or not re.fullmatch(r'[A-Za-z0-9._-]+\.dll', entry)):
+            raise SafeProvisioningError('invalid-entry-point', 'Validating request', 'The .NET application entry point is invalid.')
+        if component.get('technology') == 'Node' and (not isinstance(entry, str) or not re.fullmatch(r'(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.(?:js|mjs|cjs)', entry)):
+            raise SafeProvisioningError('invalid-entry-point', 'Validating request', 'The Node.js entrypoint is invalid.')
+        if component.get('technology') == 'Docker' and (not isinstance(entry, str) or not re.fullmatch(r'(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+', entry) or '..' in entry.split('/')):
+            raise SafeProvisioningError('invalid-dockerfile', 'Validating request', 'The Dockerfile path is invalid.')
+        route = component.get('route') or '/'
+        if not isinstance(route, str) or not re.fullmatch(r'/[A-Za-z0-9/_-]*', route):
+            raise SafeProvisioningError('invalid-route', 'Validating request', 'A component route is invalid.')
+    hosts = [component for component in components if component.get('hostsReact')]
+    if hosts and (len(hosts) != 1 or hosts[0]['technology'] != 'AspNetCore' or
+                  len(components) == 2 and not any(component['technology'] == 'React' for component in components)):
+        raise SafeProvisioningError('invalid-frontend-hosting', 'Validating request', 'Hosted React requires one ASP.NET Core component and may include a React component.')
+    component_ids = [component.get('componentId') for component in components if component.get('componentId') is not None]
+    if component_ids and (reconfigure or hosts or len(component_ids) != 2
+                          or not all(valid_component_id(value) for value in component_ids)
+                          or len(set(component_ids)) != 2):
+        raise SafeProvisioningError('invalid-component-scope', 'Validating request', 'Independent deployment requires two distinct component identifiers.')
+    return key, project_id, username, password, components
+
+def valid_component_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value)
+
+def validate_deletion(req):
+    if req.get('operation') != 'deleteProject':
+        raise SafeProvisioningError('unsupported-operation', 'Validating request', 'This helper operation is not supported.')
+    key = req.get('projectKey', '')
+    project_id = req.get('projectId', '')
+    username = req.get('ftpUsername', '')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+        raise SafeProvisioningError('invalid-project-key', 'Validating request', 'The project key is invalid.')
+    if not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id):
+        raise SafeProvisioningError('invalid-project-id', 'Validating request', 'The project identifier is invalid.')
+    if not isinstance(username, str) or not USER_RE.fullmatch(username):
+        raise SafeProvisioningError('invalid-ftp-user', 'Validating request', 'The FTP username is invalid.')
+    expected = f"ftp_{''.join(char for char in key if char.isascii() and char.isalnum())[:12]}_{project_id.replace('-', '')[:8]}"
+    if username != expected:
+        raise SafeProvisioningError('invalid-ftp-user', 'Validating request', 'The FTP username does not belong to this project.')
+    domain = req.get('domain', '')
+    if not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain):
+        raise SafeProvisioningError('invalid-domain', 'Validating request', 'The project domain is invalid.')
+    return key, project_id, username
+
+def control_project(req):
+    if req.get('operation') != 'controlProject':
+        raise SafeProvisioningError('unsupported-operation', 'Validating request', 'This helper operation is not supported.')
+    key = req.get('projectKey', '')
+    project_id = req.get('projectId', '')
+    domain = req.get('domain', '')
+    action = req.get('action', '')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key) or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id) or not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain):
+        raise SafeProvisioningError('invalid-project', 'Validating request', 'The project identity is invalid.')
+    if action not in ('start', 'stop', 'restart'):
+        raise SafeProvisioningError('invalid-action', 'Validating request', 'The service action is invalid.')
+    site = NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')
+    site_lines = site.read_text(encoding='utf-8').splitlines() if site.is_file() else []
+    if not site.is_file() or site.stat().st_uid != 0 or not site_lines or site_lines[0] != '# Managed by VPS Panel: ' + project_id:
+        raise SafeProvisioningError('project-not-provisioned', 'Validating request', 'This project has no trusted VPS configuration to control.')
+    services = [SYSTEMD / f'vps-panel-{key}-{index}.service' for index in (1, 2)]
+    allowed = None
+    if (APP_ROOT / key / 'components' / 'configured').is_file():
+        allowed = {(release.parent.parent / 'service').read_text(encoding='ascii').strip()
+                   for release in active_artifact_releases(key) if (release.parent.parent / 'service').is_file()}
+    existing = [service.name for service in services if service.is_file() and (allowed is None or service.name in allowed)]
+    if not existing:
+        raise SafeProvisioningError('services-not-created', 'Controlling project services', 'Deploy the project successfully before controlling its services.')
+    for service in existing:
+        result = run(['/bin/systemctl', action, service], check=False)
+        if result.returncode != 0:
+            raise SafeProvisioningError('service-action-failed', 'Controlling project services', 'One or more project services rejected the requested action.')
+    return {'succeeded': True, 'stage': f'Services {action}', 'errorCode': None, 'safeMessage': f'Project services {action} request completed.'}
+
+def read_packages(req):
+    if req.get('operation') != 'readPackages':
+        raise SafeProvisioningError('unsupported-operation', 'Validating request', 'This helper operation is not supported.')
+    key = req.get('projectKey', '')
+    project_id = req.get('projectId', '')
+    domain = req.get('domain', '')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key) or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id) or not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain):
+        raise SafeProvisioningError('invalid-project', 'Validating request', 'The project identity is invalid.')
+    site = NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')
+    site_lines = site.read_text(encoding='utf-8').splitlines() if site.is_file() else []
+    if not site.is_file() or site.stat().st_uid != 0 or not site_lines or site_lines[0] != '# Managed by VPS Panel: ' + project_id:
+        raise SafeProvisioningError('project-not-provisioned', 'Reading project packages', 'The project has no trusted deployed files to inspect.')
+    releases = active_artifact_releases(key)
+    if not releases:
+        raise SafeProvisioningError('project-not-deployed', 'Reading project packages', 'Deploy the project before reading its packages.')
+    packages = [package for release in releases for package in read_release_packages(release)]
+    unique = {(item['name'], item['version'], item['isDevDependency'], item['sourcePath']): item for item in packages}
+    return {'succeeded': True, 'stage': 'Packages read', 'errorCode': None, 'safeMessage': None, 'packages': list(unique.values())[:2000]}
+
+def read_release_packages(release):
+    packages = []
+    for manifest in release.rglob('package.json'):
+        if 'node_modules' in manifest.parts or not manifest.is_file() or manifest.stat().st_size > 1048576:
+            continue
+        try: document = json.loads(manifest.read_text(encoding='utf-8'))
+        except (OSError, ValueError): continue
+        relative = str(manifest.relative_to(release))
+        for field, development in (('dependencies', False), ('devDependencies', True)):
+            values = document.get(field, {})
+            if isinstance(values, dict):
+                packages.extend({'name': name, 'version': str(version), 'isDevDependency': development, 'sourcePath': relative} for name, version in values.items() if isinstance(name, str) and isinstance(version, (str, int, float)))
+    for lockfile in release.rglob('package-lock.json'):
+        if 'node_modules' in lockfile.parts or not lockfile.is_file() or lockfile.stat().st_size > 4194304:
+            continue
+        try: document = json.loads(lockfile.read_text(encoding='utf-8'))
+        except (OSError, ValueError): continue
+        for path, package in document.get('packages', {}).items():
+            if not path or not isinstance(package, dict) or not isinstance(package.get('version'), str): continue
+            name = path.removeprefix('node_modules/')
+            if name.count('/') > 1: name = name.split('/node_modules/')[-1]
+            packages.append({'name': name, 'version': package['version'], 'isDevDependency': bool(package.get('dev')), 'sourcePath': str(lockfile.relative_to(release))})
+    return packages
+
+def delete_project(req):
+    key, project_id, ftp_username = validate_deletion(req)
+    app_dir = APP_ROOT / key
+    ftp_home = FTP_ROOT / ftp_username
+    service_user_name = f'vps_{key[:15]}_{project_id.replace("-", "")[:8]}'
+    paths = [app_dir, ftp_home, LIB / 'deploy' / (key + '.py'), workflow_file(project_id),
+             DEPLOY_STATE / (key + '.sha'), DEPLOY_STATE / (key + '.tmp'),
+             Path('/etc/vps-panel/environment') / key,
+             Path('/etc/vps-panel/docker-environment') / key,
+             NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')]
+    paths += [Path('/etc/letsencrypt/live') / ('vps-panel-' + key),
+              Path('/etc/letsencrypt/archive') / ('vps-panel-' + key),
+              Path('/etc/letsencrypt/renewal') / ('vps-panel-' + key + '.conf')]
+    paths += list(SYSTEMD.glob('vps-panel-' + key + '-*.service'))
+    paths += [SYSTEMD / ('vps-panel-deploy-' + key + '.path'), SYSTEMD / ('vps-panel-deploy@' + key + '.service')]
+    paths = [path for path in paths if path.exists() or path.is_symlink()]
+    ARCHIVE_ROOT.mkdir(mode=0o750, parents=True, exist_ok=True)
+    for old in ARCHIVE_ROOT.glob('*.zip'):
+        if datetime.now(timezone.utc).timestamp() - old.stat().st_mtime > 7 * 86400:
+            old.unlink(missing_ok=True)
+    archive_name = f'{uuid.uuid4()}.zip'
+    archive_path = ARCHIVE_ROOT / archive_name
+    with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for path in paths:
+            if path.is_symlink():
+                archive.writestr(str(path).lstrip('/'), os.readlink(path))
+            elif path.is_file():
+                archive.write(path, str(path).lstrip('/'))
+            elif path.is_dir():
+                for child in path.rglob('*'):
+                    if child.is_file() and not child.is_symlink():
+                        archive.write(child, str(child).lstrip('/'))
+    os.chmod(archive_path, 0o640)
+    try:
+        sudo_gid = os.environ.get('SUDO_GID')
+        archive_gid = int(sudo_gid) if sudo_gid is not None else pwd.getpwnam('vpspanel').pw_gid
+        os.chown(ARCHIVE_ROOT, 0, archive_gid)
+        os.chmod(ARCHIVE_ROOT, 0o750)
+        os.chown(archive_path, 0, archive_gid)
+    except KeyError:
+        pass
+    try:
+        for unit in paths:
+            if unit.name.endswith(('.service', '.path')):
+                run(['/bin/systemctl', 'disable', '--now', unit.name], check=False)
+        run(['/bin/systemctl', 'daemon-reload'], check=False)
+        if shutil.which('nginx'):
+            enabled = NGINX_ENABLED / ('vps-panel-' + key + '.conf')
+            enabled.unlink(missing_ok=True)
+            run(['/usr/sbin/nginx', '-t'], check=False)
+            run(['/bin/systemctl', 'reload', 'nginx'], check=False)
+        if shutil.which('userdel'):
+            try: pwd.getpwnam(ftp_username)
+            except KeyError: pass
+            else: run(['/usr/sbin/userdel', '--remove', ftp_username], check=False)
+        if shutil.which('userdel'):
+            try: pwd.getpwnam(service_user_name)
+            except KeyError: pass
+            else: run(['/usr/sbin/userdel', '--remove', service_user_name], check=False)
+        for path in paths:
+            if path.is_symlink() or path.is_file(): path.unlink(missing_ok=True)
+            elif path.is_dir(): shutil.rmtree(path)
+    except Exception as exc:
+        raise SafeProvisioningError('delete-failed', 'Removing project resources', 'The project backup was created, but server cleanup did not finish.') from exc
+    return {'succeeded': True, 'stage': 'Project deleted', 'errorCode': None,
+            'safeMessage': 'Project files, FTP account, and system services were removed.', 'archiveFileName': archive_name}
+
+def extract_deployment_archive(source, destination, *, limit=512 * ARTIFACT_MIB, file_limit=128 * ARTIFACT_MIB):
+    """Extract only bounded regular files into a new, private directory."""
+    with zipfile.ZipFile(source) as archive:
+        entries = archive.infolist()
+        if not entries or len(entries) > 20000:
+            raise SafeProvisioningError('invalid-artifact', 'Validating artifact', 'The artifact is empty or contains too many entries.')
+        seen, total, copied, files = set(), 0, 0, 0
+        for entry in entries:
+            name = entry.orig_filename
+            parts = name.rstrip('/').split('/')
+            mode = entry.external_attr >> 16
+            if (not name or len(name) > 512 or name.startswith('/') or '\\' in name or ':' in name
+                    or any(ord(char) < 32 for char in name) or len(parts) > 40
+                    or any(part in ('', '.', '..') for part in parts)
+                    or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)
+                    or name.rstrip('/') in seen or entry.flag_bits & 1):
+                raise SafeProvisioningError('unsafe-artifact', 'Validating artifact', 'The artifact contains an unsafe path, link, duplicate or encrypted entry.')
+            seen.add(name.rstrip('/'))
+            total += entry.file_size
+            if total > limit or entry.file_size > file_limit:
+                raise SafeProvisioningError('artifact-too-large', 'Validating artifact', 'The extracted artifact exceeds its size limit.')
+        for entry in entries:
+            target = destination.joinpath(*entry.filename.rstrip('/').split('/'))
+            if entry.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            files += 1
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(entry) as incoming, target.open('xb') as output:
+                while True:
+                    chunk = incoming.read(65536)
+                    if not chunk:
+                        break
+                    copied += len(chunk)
+                    if copied > limit:
+                        raise SafeProvisioningError('artifact-too-large', 'Validating artifact', 'The extracted artifact exceeds its size limit.')
+                    output.write(chunk)
+            os.chmod(target, 0o755 if (entry.external_attr >> 16) & 0o111 else 0o644)
+        if files == 0:
+            raise SafeProvisioningError('empty-artifact', 'Validating artifact', 'No application files were found in the artifact.')
+
+
+@contextmanager
+def temporary_build_identity(workspace, deployment_id):
+    """Give each release a separate UID, home, subuid range, and runtime directory."""
+    username = 'vpsb_' + deployment_id[:16]
+    runtime_dir = Path('/run') / username
+    os.chmod(workspace, 0o711)  # Traverse only; the build UID cannot replace workspace children.
+    created = False
+    try:
+        subprocess.run(['/usr/sbin/useradd', '--system', '-F', '--create-home',
+                        '--home-dir', str(workspace / 'home'), '--shell', '/usr/sbin/nologin', username], check=True)
+        created = True
+        build_user = pwd.getpwnam(username)
+        runtime_dir.mkdir(mode=0o700)
+        os.chown(runtime_dir, build_user.pw_uid, build_user.pw_gid)
+        yield build_user, runtime_dir
+    finally:
+        if created:
+            build_user = pwd.getpwnam(username)
+            # Each UID is disposable; no process may survive into another release.
+            stop_build_processes(build_user)
+            subprocess.run(['/usr/sbin/userdel', '--remove', username], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if runtime_dir.exists():
+            if runtime_dir.is_symlink() or runtime_dir.stat().st_uid != 0 and not created:
+                raise SafeProvisioningError('unsafe-runtime-directory', 'Cleaning build workspace',
+                                            'The build runtime directory is untrusted.')
+            shutil.rmtree(runtime_dir)
+
+
+def run_as_build_user(build_user, callback):
+    """Run fixed packaging logic without root privileges; fail closed on child errors."""
+    child = os.fork()
+    if child == 0:
+        try:
+            os.setgroups([])
+            os.setgid(build_user.pw_gid)
+            os.setuid(build_user.pw_uid)
+            callback()
+            os._exit(0)
+        except BaseException:
+            os._exit(1)
+    _, status = os.waitpid(child, 0)
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+        raise SafeProvisioningError('build-package-failed', 'Packaging build output',
+                                    'The build output could not be packaged safely.')
+
+
+def stop_build_processes(build_user):
+    subprocess.run(['/usr/bin/pkill', '-KILL', '-u', str(build_user.pw_uid)], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(20):
+        if subprocess.run(['/usr/bin/pgrep', '-u', str(build_user.pw_uid)], check=False,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            return
+        time.sleep(0.1)
+    raise SafeProvisioningError('build-process-cleanup-failed', 'Cleaning build workspace',
+                                'A build process survived; the build identity was retained for inspection.')
+
+
+def build_server_artifact(req):
+    """Build one pinned GitHub archive as the dedicated build user, then stage a deploy artifact."""
+    deployment_id = uuid.UUID(req['deploymentId']).hex
+    if not KEY_RE.fullmatch(req.get('projectKey', '')):
+        raise SafeProvisioningError('invalid-project-key', 'Building on server', 'The project key is invalid.')
+    max_artifact_mib = req.get('maxArtifactMiB', DEFAULT_ARTIFACT_MIB)
+    if type(max_artifact_mib) is not int or not MIN_ARTIFACT_MIB <= max_artifact_mib <= MAX_ARTIFACT_MIB:
+        raise SafeProvisioningError('invalid-artifact-limit', 'Building on server', 'The artifact size limit is invalid.')
+    commit = req.get('commitSha', '')
+    if not SHA_RE.fullmatch(commit):
+        raise SafeProvisioningError('invalid-commit', 'Building on server', 'A full Git commit SHA is required.')
+    components = req.get('components')
+    if not isinstance(components, list) or not components or len(components) > 20:
+        raise SafeProvisioningError('invalid-components', 'Building on server', 'The build component list is invalid.')
+    source = ARTIFACT_ROOT / (deployment_id + '.source.zip')
+    if source.is_symlink() or not source.is_file() or source.stat().st_size > 256 * ARTIFACT_MIB:
+        raise SafeProvisioningError('invalid-source', 'Building on server', 'The pinned source archive is missing or too large.')
+    if source.stat().st_uid not in (0, pwd.getpwnam('vpspanel').pw_uid):
+        raise SafeProvisioningError('invalid-source-owner', 'Building on server', 'The source archive owner is invalid.')
+    build_root = Path('/var/lib/vps-panel/builds')
+    build_root.mkdir(mode=0o711, parents=True, exist_ok=True)
+    if build_root.is_symlink() or build_root.stat().st_uid != 0:
+        raise SafeProvisioningError('unsafe-build-root', 'Building on server', 'The build workspace is untrusted.')
+    os.chmod(build_root, 0o711)
+    with tempfile.TemporaryDirectory(prefix=deployment_id + '-', dir=build_root) as temporary, \
+            temporary_build_identity(Path(temporary), deployment_id) as (build_user, runtime_dir):
+        workspace = Path(temporary)
+        extracted = workspace / 'source'
+        extracted.mkdir()
+        extract_deployment_archive(source, extracted, limit=1024 * ARTIFACT_MIB)
+        roots = list(extracted.iterdir())
+        if len(roots) != 1 or not roots[0].is_dir():
+            raise SafeProvisioningError('invalid-source-root', 'Building on server', 'The source archive has an unexpected layout.')
+        repository = roots[0]
+        staging = workspace / 'staging'
+        staging.mkdir()
+        package_dir = workspace / 'package'
+        package_dir.mkdir()
+        for current, dirs, files in os.walk(extracted):
+            os.chown(current, build_user.pw_uid, build_user.pw_gid)
+            for name in files:
+                os.chown(os.path.join(current, name), build_user.pw_uid, build_user.pw_gid)
+        os.chown(staging, build_user.pw_uid, build_user.pw_gid)
+        os.chown(package_dir, build_user.pw_uid, build_user.pw_gid)
+        node_path = Path(shutil.which('node') or '/usr/bin/node').resolve().parent
+        environment = {'PATH': str(node_path) + ':/usr/local/bin:/usr/bin:/bin', 'HOME': build_user.pw_dir,
+                       'USER': build_user.pw_name, 'CI': 'true', 'XDG_RUNTIME_DIR': str(runtime_dir)}
+        build_vars = req.get('buildEnvironment') or {}
+        if not isinstance(build_vars, dict) or len(build_vars) > 100:
+            raise SafeProvisioningError('invalid-build-env', 'Building on server', 'The build environment is invalid.')
+        for key, value in build_vars.items():
+            if (not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}', key) or not isinstance(value, str)
+                    or len(value) > 8192 or key in ('HOME', 'USER', 'PATH', 'XDG_RUNTIME_DIR', 'LOCPATH', 'NLSPATH')
+                    or key.startswith(('LD_', 'PYTHON', 'GCONV_', 'MALLOC_'))):
+                raise SafeProvisioningError('invalid-build-env', 'Building on server', 'The build environment is invalid.')
+            environment[key] = value
+            if value: REQUEST_REDACTIONS.append(value)
+        def build(command, cwd, timeout=1800):
+            if not cwd.is_dir() or not cwd.resolve().is_relative_to(repository.resolve()):
+                raise SafeProvisioningError('invalid-build-path', 'Building on server', 'A component path is invalid.')
+            try:
+                process = subprocess.Popen(['/usr/sbin/runuser', '-u', build_user.pw_name, '--', *command], cwd=cwd,
+                                           env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           start_new_session=True)
+                captured = bytearray()
+                deadline = time.monotonic() + timeout
+                try:
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(command, timeout)
+                        ready, _, _ = select.select([process.stdout], [], [], min(remaining, 1))
+                        if not ready:
+                            continue
+                        chunk = os.read(process.stdout.fileno(), 65536)
+                        if not chunk:
+                            break
+                        captured.extend(chunk)
+                        if len(captured) > 512 * 1024:
+                            del captured[:len(captured) - 512 * 1024]
+                    result = process.wait(timeout=max(1, deadline - time.monotonic()))
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+                safe_log = captured.decode('utf-8', 'replace')
+                for value in REQUEST_REDACTIONS:
+                    if value: safe_log = safe_log.replace(value, '[redacted]')
+                log_root = Path('/var/log/vps-panel-builds')
+                log_root.mkdir(mode=0o750, exist_ok=True)
+                os.chown(log_root, 0, grp.getgrnam('vpspanel').gr_gid)
+                log_path = log_root / (deployment_id + '.log')
+                previous = log_path.read_text(encoding='utf-8') if log_path.exists() else ''
+                log_path.write_text((previous + '\n$ ' + ' '.join(command[:2]) + '\n' + safe_log)[-512 * 1024:], encoding='utf-8')
+                os.chown(log_path, 0, grp.getgrnam('vpspanel').gr_gid)
+                os.chmod(log_path, 0o640)
+            except subprocess.TimeoutExpired as exc:
+                raise SafeProvisioningError('build-timeout', 'Building on server', 'The server build exceeded its time limit.') from exc
+            if result:
+                raise SafeProvisioningError('build-failed', 'Building on server',
+                                            'The server build failed. Check the restricted build log.')
+            return safe_log
+        def relative(value):
+            if not isinstance(value, str) or len(value) > 512 or value.startswith('/') or '\\' in value or ':' in value:
+                raise SafeProvisioningError('invalid-build-path', 'Building on server', 'A component path is invalid.')
+            parts = value.split('/')
+            if any(part in ('', '..') for part in parts):
+                raise SafeProvisioningError('invalid-build-path', 'Building on server', 'A component path is invalid.')
+            return Path(*parts)
+        for index, component in enumerate(components):
+            technology = component.get('technology')
+            if req.get('strategy') == 'AspNetCoreHostedReact' and technology == 'React':
+                continue
+            source_dir = repository / relative(component.get('sourceDirectory', '.'))
+            output_dir = source_dir / relative(component.get('outputDirectory', '.'))
+            destination = staging / relative(component.get('deploymentDestination', '.'))
+            if not source_dir.is_dir() or not source_dir.resolve().is_relative_to(repository.resolve()):
+                raise SafeProvisioningError('invalid-build-path', 'Building on server', 'A component source path is invalid.')
+            if technology in ('React', 'Node'):
+                manager = component.get('packageManager') or 'npm'
+                version = component.get('packageManagerVersion')
+                if version and (not isinstance(version, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+){0,2}(?:-[A-Za-z0-9.-]+)?', version)):
+                    raise SafeProvisioningError('invalid-manager-version', 'Building on server', 'The package manager version is invalid.')
+                if version and manager in ('pnpm', 'yarn'):
+                    build(['corepack', 'prepare', manager + '@' + version, '--activate'], source_dir)
+                npm = ['npx', '--yes', 'npm@' + version] if version and manager == 'npm' else ['npm']
+                if manager == 'pnpm':
+                    build(['corepack', 'pnpm', 'install', '--frozen-lockfile'], source_dir)
+                elif manager == 'yarn':
+                    build(['corepack', 'yarn', 'install', '--immutable'], source_dir)
+                elif manager == 'npm':
+                    if not (source_dir / 'package-lock.json').is_file() and not (source_dir / 'npm-shrinkwrap.json').is_file():
+                        raise SafeProvisioningError('missing-lockfile', 'Building on server', 'A Node lockfile is required for npm ci.')
+                    build([*npm, 'ci'], source_dir)
+                else:
+                    raise SafeProvisioningError('invalid-package-manager', 'Building on server', 'The package manager is unsupported.')
+                packages = component.get('nodePackages') or []
+                if not isinstance(packages, list) or len(packages) > 100 or any(not isinstance(item, str) or len(item) > 300 for item in packages):
+                    raise SafeProvisioningError('invalid-packages', 'Building on server', 'The added Node package list is invalid.')
+                if packages:
+                    if manager == 'npm':
+                        build([*npm, 'install', '--no-save', '--package-lock=false', *packages], source_dir)
+                    elif manager == 'pnpm':
+                        build(['corepack', 'pnpm', 'add', '--lockfile=false', *packages], source_dir)
+                    else:
+                        build(['corepack', 'yarn', 'add', '--mode=skip-builds', '--no-lockfile', *packages], source_dir)
+                if manager == 'npm':
+                    build([*npm, 'test', '--if-present'], source_dir)
+                    build([*npm, 'run', 'build'], source_dir)
+                elif manager == 'pnpm':
+                    build(['corepack', 'pnpm', 'test', '--if-present'], source_dir)
+                    build(['corepack', 'pnpm', 'build'], source_dir)
+                else:
+                    build(['corepack', 'yarn', 'test', '--if-present'], source_dir)
+                    build(['corepack', 'yarn', 'build'], source_dir)
+            elif technology == 'Php':
+                if (source_dir / 'composer.json').is_file():
+                    build(['composer', 'install', '--no-dev', '--prefer-dist', '--no-interaction'], source_dir)
+                if output_dir != source_dir:
+                    run_as_build_user(build_user, lambda: output_dir.mkdir(parents=True, exist_ok=True))
+                    build(['rsync', '-a', '--exclude=.git', '--exclude=.env*', '--exclude=' + output_dir.name,
+                           str(source_dir) + '/', str(output_dir) + '/'], source_dir)
+            elif technology == 'AspNetCore':
+                project_file = source_dir / relative(component.get('projectFile') or '')
+                if not project_file.is_file():
+                    raise SafeProvisioningError('missing-project-file', 'Building on server', 'The .NET project file is missing.')
+                build(['dotnet', 'restore', str(project_file)], source_dir)
+                for candidate in repository.rglob('*.csproj'):
+                    if any(part in ('bin', 'obj', 'node_modules', '.git') for part in candidate.parts):
+                        continue
+                    is_test = build(['dotnet', 'msbuild', str(candidate), '-nologo', '-restore', '-getProperty:IsTestProject'], source_dir)
+                    if any(line.strip().lower() == 'true' for line in is_test.splitlines()):
+                        build(['dotnet', 'test', str(candidate), '-c', 'Release'], source_dir)
+                build(['dotnet', 'publish', str(project_file), '-c', 'Release', '-o', str(output_dir)], source_dir)
+            elif technology == 'Static':
+                pass
+            elif technology in ('Docker', 'NextJs'):
+                tag = f"vps-panel-{req['projectKey']}-{index + 1}:{commit}"
+                dockerfile = component.get('projectFile') or 'Dockerfile'
+                if technology == 'NextJs':
+                    dockerfile_path = workspace / ('Dockerfile-' + str(index))
+                    dockerfile_path.write_text('FROM node:22-bookworm-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci && npm test --if-present && npm run build\nENV NODE_ENV=production\nCMD ["./node_modules/.bin/next", "start", "--hostname", "0.0.0.0"]\n')
+                else:
+                    dockerfile_path = source_dir / relative(dockerfile)
+                    if not dockerfile_path.is_file():
+                        raise SafeProvisioningError('missing-dockerfile', 'Building on server', 'The Dockerfile is missing.')
+                docker_args = component.get('dockerBuildArguments') or {}
+                if not isinstance(docker_args, dict) or len(docker_args) > 100:
+                    raise SafeProvisioningError('invalid-docker-args', 'Building on server', 'The Docker build arguments are invalid.')
+                arguments = []
+                for key, value in docker_args.items():
+                    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}', key) or not isinstance(value, str) or len(value) > 8192:
+                        raise SafeProvisioningError('invalid-docker-args', 'Building on server', 'The Docker build arguments are invalid.')
+                    arguments.extend(['--build-arg', key + '=' + value])
+                    if value: REQUEST_REDACTIONS.append(value)
+                build(['podman', '--cgroup-manager=cgroupfs', 'build', *arguments, '--file', str(dockerfile_path), '--tag', tag, str(source_dir)], source_dir)
+                run_as_build_user(build_user, lambda: destination.mkdir(parents=True, exist_ok=True))
+                build(['podman', '--cgroup-manager=cgroupfs', 'save', '--format', 'docker-archive', '--output', str(destination / 'vps-docker-image.tar'), tag], source_dir)
+                run_as_build_user(build_user, lambda: (destination / 'vps-docker-image.env').write_text('IMAGE_TAG=' + tag + '\n'))
+                continue
+            else:
+                raise SafeProvisioningError('invalid-technology', 'Building on server', 'The component technology is unsupported.')
+            if not output_dir.is_dir() or not output_dir.resolve().is_relative_to(repository.resolve()):
+                raise SafeProvisioningError('missing-output', 'Building on server', 'The component build output is missing.')
+            def stage_component():
+                def copy_tree(origin, target_root):
+                    for current, dirs, files in os.walk(origin, followlinks=False):
+                        dirs[:] = [name for name in dirs if name not in ('.git', '.env', '.ftp-staging')
+                                   and not (Path(current) / name).is_symlink()]
+                        for name in files:
+                            original = Path(current) / name
+                            if original.is_symlink() or not original.is_file() or name.startswith('.env'):
+                                continue
+                            target = target_root / original.relative_to(origin)
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(original, target)
+                destination.mkdir(parents=True, exist_ok=True)
+                copy_tree(output_dir, destination)
+                if technology == 'Node' and output_dir.name == '.next':
+                    server_js = destination / 'standalone' / 'server.js'
+                    if server_js.is_file() and not server_js.is_symlink():
+                        static = destination / 'static'
+                        if static.is_dir() and not static.is_symlink():
+                            copy_tree(static, destination / 'standalone' / '.next' / 'static')
+                        public = source_dir / 'public'
+                        if public.is_dir() and not public.is_symlink():
+                            copy_tree(public, destination / 'standalone' / 'public')
+                for manifest in ('package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock'):
+                    original = source_dir / manifest
+                    if original.is_file() and not original.is_symlink():
+                        shutil.copy2(original, destination / manifest)
+            run_as_build_user(build_user, stage_component)
+        packaged = package_dir / 'artifact.zip'
+        def package_output():
+            with zipfile.ZipFile(packaged, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
+                for current, dirs, files in os.walk(staging, followlinks=False):
+                    if any((Path(current) / name).is_symlink() for name in dirs):
+                        raise ValueError('Unsafe output directory')
+                    for name in files:
+                        path = Path(current) / name
+                        if path.is_symlink() or not path.is_file():
+                            raise ValueError('Unsafe output file')
+                        archive.write(path, path.relative_to(staging).as_posix())
+        run_as_build_user(build_user, package_output)
+        stop_build_processes(build_user)
+        artifact = ARTIFACT_ROOT / (deployment_id + '.zip')
+        source_fd = os.open(packaged, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            source_stat = os.fstat(source_fd)
+            if not stat.S_ISREG(source_stat.st_mode) or source_stat.st_uid != build_user.pw_uid:
+                raise SafeProvisioningError('unsafe-output', 'Building on server', 'The package is not a regular build-owned file.')
+            limit = max_artifact_mib * ARTIFACT_MIB
+            if source_stat.st_size > limit:
+                raise SafeProvisioningError('artifact-too-large', 'Building on server', 'The build artifact exceeds its size limit.')
+            try:
+                artifact_fd = os.open(artifact, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            except FileExistsError as exc:
+                raise SafeProvisioningError('artifact-exists', 'Building on server', 'The build artifact already exists.') from exc
+            try:
+                copied = 0
+                while True:
+                    chunk = os.read(source_fd, 65536)
+                    if not chunk:
+                        break
+                    copied += len(chunk)
+                    if copied > limit:
+                        raise SafeProvisioningError('artifact-too-large', 'Building on server', 'The build artifact exceeds its size limit.')
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(artifact_fd, view):]
+                os.fchown(artifact_fd, int(os.environ.get('SUDO_UID', '-1')), grp.getgrnam('vpspanel').gr_gid)
+                os.fsync(artifact_fd)
+            except BaseException:
+                artifact.unlink(missing_ok=True)
+                raise
+            finally:
+                os.close(artifact_fd)
+        finally:
+            os.close(source_fd)
+    return {'succeeded': True, 'stage': 'Server build complete', 'errorCode': None, 'safeMessage': None}
+
+
+def artifact_runtime(key, component_id):
+    root = APP_ROOT / key
+    if component_id is None:
+        if (root / 'components' / 'configured').exists():
+            raise SafeProvisioningError('component-required', 'Checking deployment scope', 'Choose the component to deploy or roll back.')
+        return root, DEPLOY_STATE / (key + '.sha')
+    if not valid_component_id(component_id):
+        raise SafeProvisioningError('invalid-component-scope', 'Checking deployment scope', 'The deployment component is invalid.')
+    scoped_root = root / 'components' / component_id
+    for directory in (root, scoped_root.parent, scoped_root):
+        if directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != 0:
+            raise SafeProvisioningError('component-not-prepared', 'Checking deployment scope', 'Run server setup for this component.')
+    return scoped_root, scoped_root / 'state.sha'
+
+def active_artifact_releases(key):
+    root = APP_ROOT / key
+    scopes = root / 'components'
+    if (scopes / 'configured').is_file():
+        roots = [artifact_runtime(key, path.name)[0] for path in scopes.iterdir() if valid_component_id(path.name)]
+    else:
+        roots = [root]
+    active = []
+    for directory in roots:
+        current = directory / 'current'
+        if current.is_symlink():
+            release = current.resolve()
+            if release.parent == directory / 'releases' and SHA_RE.fullmatch(release.name) and release.is_dir():
+                active.append(release)
+    return active
+
+def deploy_artifact(req):
+    key, project_id, ftp_username = validate_deletion({**req, 'operation': 'deleteProject'})
+    deployment_id = req.get('deploymentId', '')
+    commit = req.get('commitSha', '')
+    max_artifact_mib = req.get('maxArtifactMiB', DEFAULT_ARTIFACT_MIB)
+    if type(max_artifact_mib) is not int or not MIN_ARTIFACT_MIB <= max_artifact_mib <= MAX_ARTIFACT_MIB:
+        raise SafeProvisioningError('invalid-artifact-limit', 'Validating artifact', 'The artifact size limit is invalid.')
+    download_limit = max_artifact_mib * ARTIFACT_MIB
+    try:
+        if str(uuid.UUID(deployment_id)) != deployment_id:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        raise SafeProvisioningError('invalid-deployment', 'Validating artifact', 'The deployment identifier is invalid.')
+    if not isinstance(commit, str) or not SHA_RE.fullmatch(commit):
+        raise SafeProvisioningError('invalid-commit', 'Validating artifact', 'A full Git commit SHA is required.')
+    site = NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')
+    if site.is_symlink() or not site.is_file() or site.stat().st_uid != 0 or site.read_text().splitlines()[0] != '# Managed by VPS Panel: ' + project_id:
+        raise SafeProvisioningError('project-not-prepared', 'Preparing deployment', 'Run server setup for this project before deployment.')
+    artifact = ARTIFACT_ROOT / (deployment_id.replace('-', '') + '.zip')
+    if ARTIFACT_ROOT.is_symlink() or ARTIFACT_ROOT.stat().st_uid != 0:
+        raise SafeProvisioningError('unsafe-staging-root', 'Validating artifact', 'The artifact staging directory is not root-owned.')
+    fd = os.open(artifact, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != int(os.environ.get('SUDO_UID', '-1')) or info.st_size > download_limit:
+            raise SafeProvisioningError('unsafe-artifact-owner', 'Validating artifact', 'The artifact file ownership or size is invalid.')
+        component_id = req.get('componentId')
+        app_dir, state = artifact_runtime(key, component_id)
+        if app_dir.is_symlink() or app_dir.stat().st_uid != 0:
+            raise SafeProvisioningError('unsafe-project-root', 'Preparing deployment', 'The project deployment root is invalid.')
+        incoming = app_dir / 'artifact-incoming'
+        incoming.mkdir(mode=0o700, exist_ok=True)
+        if incoming.is_symlink() or incoming.stat().st_uid != 0 or incoming.resolve() != incoming:
+            raise SafeProvisioningError('unsafe-incoming-path', 'Preparing deployment', 'The project upload directory is invalid.')
+        # The extraction parent is root-owned, never the FTP-writable incoming
+        # directory: FTP users must not be able to replace temporary paths.
+        with tempfile.TemporaryDirectory(prefix='.panel-artifact-', dir=app_dir) as temporary:
+            extracted = Path(temporary) / 'app'
+            extracted.mkdir()
+            extract_deployment_archive(source, extracted, limit=max(512 * ARTIFACT_MIB, 2 * download_limit),
+                                       file_limit=max(128 * ARTIFACT_MIB, 2 * download_limit))
+            current_upload = incoming / 'app'
+            if current_upload.is_symlink() or current_upload.is_file():
+                current_upload.unlink()
+            elif current_upload.is_dir():
+                shutil.rmtree(current_upload)
+            os.replace(extracted, current_upload)
+            marker = Path(temporary) / 'deploy-id.txt'
+            marker.write_text(commit + '\n', encoding='ascii')
+            os.chmod(marker, 0o640)
+            os.replace(marker, incoming / 'deploy-id.txt')
+    worker = LIB / 'deploy' / (key + '.py')
+    if worker.is_symlink() or not worker.is_file() or worker.stat().st_uid != 0:
+        raise SafeProvisioningError('unsafe-worker', 'Activating deployment', 'The root-owned deployment worker is unavailable.')
+    result = run(['/usr/bin/python3', str(worker), '--panel-artifact'] + ([component_id] if component_id else []), check=False, timeout=1200)
+    if result.returncode == 21:
+        raise SafeProvisioningError('docker-upstream-unavailable', 'Checking Docker HTTP upstream',
+                                    'Docker started, but its published port did not answer HTTP. Check the service port and container listening address.')
+    if result.returncode != 0:
+        raise SafeProvisioningError('command-failed', 'Activating deployment', 'The deployment worker could not activate the release.')
+    active = app_dir / 'current'
+    expected = app_dir / 'releases' / commit
+    if (not state.is_file() or state.read_text(encoding='ascii').strip() != commit
+            or not active.is_symlink() or active.resolve() != expected or not expected.is_dir()):
+        raise SafeProvisioningError('activation-failed', 'Activating deployment', 'The deployment worker did not confirm the requested release.')
+    return {'succeeded': True, 'stage': 'Deployment activated', 'errorCode': None, 'safeMessage': 'The requested build is active on this server.'}
+
+def rollback_project(req):
+    key, project_id, _ = validate_deletion({**req, 'operation': 'deleteProject'})
+    commit = req.get('commitSha')
+    if not isinstance(commit, str) or not SHA_RE.fullmatch(commit):
+        raise SafeProvisioningError('invalid-commit', 'Rolling back project', 'Choose a full deployed commit SHA.')
+    site = NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')
+    if site.is_symlink() or not site.is_file() or site.stat().st_uid != 0 or site.read_text().splitlines()[0] != '# Managed by VPS Panel: ' + project_id:
+        raise SafeProvisioningError('project-not-provisioned', 'Rolling back project', 'The project Nginx configuration is not trusted.')
+    component_id = req.get('componentId')
+    root, state = artifact_runtime(key, component_id)
+    releases = root / 'releases'
+    target = releases / commit
+    current = root / 'current'
+    if releases.is_symlink() or target.is_symlink() or not target.is_dir() or target.stat().st_uid != 0 or not current.is_symlink() or not current.resolve().is_relative_to(releases.resolve()):
+        raise SafeProvisioningError('release-unavailable', 'Rolling back project', 'The selected release is not available on this VPS.')
+    if current.resolve() == target.resolve():
+        return {'succeeded': True, 'stage': 'Release already active', 'errorCode': None, 'safeMessage': 'This release is already active.'}
+    services = [SYSTEMD / f'vps-panel-{key}-{index}.service' for index in (1, 2)]
+    if component_id:
+        mapping = root / 'service'
+        if mapping.is_symlink() or not mapping.is_file() or mapping.stat().st_uid != 0:
+            raise SafeProvisioningError('component-not-prepared', 'Rolling back component', 'The component service configuration is unavailable.')
+        name = mapping.read_text(encoding='ascii').strip()
+        services = [path for path in services if path.name == name]
+        if name and not services:
+            raise SafeProvisioningError('invalid-service-name', 'Rolling back component', 'The component service configuration is invalid.')
+    existing = [service.name for service in services if service.is_file() and not service.is_symlink() and service.stat().st_uid == 0]
+    lock_path = LOCK_ROOT / ('vps-panel-' + key + '.lock')
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = current.resolve()
+        unit_updates = {}
+        snapshot = target / '.panel-service'
+        if component_id and existing and snapshot.is_file() and not snapshot.is_symlink() and snapshot.stat().st_uid == 0:
+            desired = snapshot.read_text(encoding='utf-8')
+            unit = SYSTEMD / existing[0]
+            installed = unit.read_text(encoding='utf-8')
+            if desired != installed:
+                unit_updates[unit] = (installed, desired)
+        next_link = root / 'current.rollback-next'
+        next_link.unlink(missing_ok=True)
+        next_link.symlink_to(target)
+        os.replace(next_link, current)
+        try:
+            for unit, (_, desired) in unit_updates.items():
+                atomic_write(unit, desired, 0o644)
+            if unit_updates:
+                run(['/bin/systemctl', 'daemon-reload'])
+            for service in existing:
+                run(['/bin/systemctl', 'restart', service])
+                run(['/bin/systemctl', 'is-active', '--quiet', service])
+        except SafeProvisioningError:
+            next_link.symlink_to(previous)
+            os.replace(next_link, current)
+            for unit, (installed, _) in unit_updates.items():
+                atomic_write(unit, installed, 0o644)
+            if unit_updates:
+                run(['/bin/systemctl', 'daemon-reload'], check=False)
+            for service in existing: run(['/bin/systemctl', 'restart', service], check=False)
+            raise SafeProvisioningError('rollback-activation-failed', 'Rolling back project', 'Services rejected the prior release; the previous release was restored.')
+        atomic_write(state, commit + '\n', 0o640)
+    return {'succeeded': True, 'stage': 'Release rolled back', 'errorCode': None, 'safeMessage': 'The selected prior release is active.'}
+
+def project_disk_usage(req):
+    key, project_id, domain = req.get('projectKey'), req.get('projectId'), req.get('domain')
+    if (req.get('operation') != 'projectDiskUsage' or not isinstance(key, str) or not KEY_RE.fullmatch(key)
+            or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id)
+            or not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain)):
+        raise SafeProvisioningError('invalid-project', 'Reading project disk usage', 'The project identity is invalid.')
+    site = NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')
+    if site.is_symlink() or not site.is_file() or site.stat().st_uid != 0 or site.read_text().splitlines()[0] != '# Managed by VPS Panel: ' + project_id:
+        raise SafeProvisioningError('project-not-provisioned', 'Reading project disk usage', 'The project has no trusted VPS configuration.')
+    releases = active_artifact_releases(key)
+    if not releases:
+        raise SafeProvisioningError('project-not-deployed', 'Reading project disk usage', 'The project has no active release.')
+    try:
+        result = subprocess.run(['/usr/bin/du', '-sb', '--', *map(str, releases)], capture_output=True, text=True, timeout=10, check=True)
+        size = sum(int(line.split()[0]) for line in result.stdout.splitlines())
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        raise SafeProvisioningError('disk-usage-unavailable', 'Reading project disk usage', 'Project disk usage could not be measured.')
+    return {'succeeded': True, 'stage': 'Disk usage read', 'errorCode': None, 'safeMessage': None, 'diskBytes': size}
+
+
+def ensure_vsftpd(username, ftp_home, password):
+    if not VSFTPD_CONF.is_file() or not shutil.which('vsftpd'):
+        raise SafeProvisioningError('vsftpd-not-installed', 'Configuring FTP account', 'vsftpd is not installed or its configuration file is missing.')
+    lines = VSFTPD_CONF.read_text(encoding='utf-8').splitlines()
+    settings = {}
+    for line in lines:
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            name, value = line.split('=', 1)
+            settings[name.strip()] = value.strip()
+    for setting in ('local_enable', 'write_enable'):
+        if settings.get(setting, '').lower() != 'yes':
+            raise SafeProvisioningError('vsftpd-local-write-disabled', 'Configuring FTP account', 'vsftpd must already allow local-user uploads.')
+    user_conf_dir = Path(settings.get('user_config_dir', str(VSFTPD_USER_CONF)))
+    if not user_conf_dir.is_absolute() or '..' in user_conf_dir.parts:
+        raise SafeProvisioningError('vsftpd-user-config-invalid', 'Configuring FTP account', 'vsftpd user configuration path is not safe.')
+    if 'user_config_dir' not in settings:
+        atomic_write(VSFTPD_CONF, '\n'.join(lines + [f'user_config_dir={user_conf_dir}']) + '\n', 0o644)
+    if settings.get('userlist_enable', '').lower() == 'yes' and settings.get('userlist_deny', 'yes').lower() == 'no':
+        allow_file = Path(settings.get('userlist_file', '/etc/vsftpd.user_list'))
+        if not allow_file.is_absolute() or '..' in allow_file.parts:
+            raise SafeProvisioningError('vsftpd-user-list-invalid', 'Configuring FTP account', 'The vsftpd user list path is not safe.')
+        allowed = allow_file.read_text(encoding='utf-8').splitlines() if allow_file.exists() else []
+        if username not in allowed:
+            atomic_write(allow_file, '\n'.join(allowed + [username]) + '\n', 0o600)
+    user_conf_dir.mkdir(parents=True, exist_ok=True)
+    # Never follow user-created links when a provisioning retry updates ownership.
+    for directory in (ftp_home, ftp_home / 'incoming', ftp_home / 'incoming' / 'app'):
+        if directory.is_symlink():
+            raise SafeProvisioningError('ftp-path-symlink', 'Configuring FTP account', 'FTP upload directories must be real directories, not symbolic links.')
+    ftp_home.mkdir(parents=True, exist_ok=True)
+    account = None
+    try: account = pwd.getpwnam(username)
+    except KeyError: pass
+    if account is None:
+        run(['/usr/sbin/useradd', '--system', '--home-dir', str(ftp_home), '--create-home', '--shell', '/usr/sbin/nologin', username])
+    elif account.pw_dir != str(ftp_home):
+        raise SafeProvisioningError('ftp-user-conflict', 'Configuring FTP account', 'An account with this generated username already exists at a different home path.')
+    shells = Path('/etc/shells')
+    shell_lines = shells.read_text(encoding='utf-8').splitlines() if shells.exists() else []
+    if '/usr/sbin/nologin' not in shell_lines:
+        atomic_write(shells, '\n'.join(shell_lines + ['/usr/sbin/nologin']) + '\n', 0o644)
+    run(['/usr/sbin/usermod', '--shell', '/usr/sbin/nologin', username])
+    run(['/usr/sbin/chpasswd'], input_text=f'{username}:{password}\n')
+    incoming = ftp_home / 'incoming'
+    app_upload = incoming / 'app'
+    incoming.mkdir(exist_ok=True)
+    app_upload.mkdir(exist_ok=True)
+    uid = pwd.getpwnam(username).pw_uid
+    gid = pwd.getpwnam(username).pw_gid
+    os.chown(ftp_home, uid, gid)
+    os.chmod(ftp_home, 0o750)
+    os.chown(incoming, uid, gid)
+    os.chmod(incoming, 0o750)
+    os.chown(app_upload, uid, gid)
+    os.chmod(app_upload, 0o750)
+    per_user = '\n'.join([f'local_root={ftp_home}', 'chroot_local_user=YES', 'write_enable=YES', 'allow_writeable_chroot=YES', 'force_local_logins_ssl=NO', 'force_local_data_ssl=NO']) + '\n'
+    atomic_write(user_conf_dir / username, per_user, 0o600)
+    run(['/bin/systemctl', 'restart', 'vsftpd'])
+    return ftp_home
+
+def service_user(key, project_id, *, create=True):
+    name = f'vps_{key[:15]}_{project_id.replace("-", "")[:8]}'
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{1,30}', name):
+        raise SafeProvisioningError('invalid-service-user', 'Configuring app service', 'The generated system account name is invalid.')
+    try:
+        account = pwd.getpwnam(name)
+        if account.pw_dir != str(APP_ROOT / key) or account.pw_shell != '/usr/sbin/nologin':
+            raise SafeProvisioningError('app-user-conflict', 'Configuring app service', 'A generated app account exists with unexpected settings.')
+    except KeyError:
+        if not create:
+            raise SafeProvisioningError('app-user-missing', 'Checking app account', 'Provision the project before reconfiguring deployment files.')
+        run(['/usr/sbin/useradd', '--system', '--home-dir', str(APP_ROOT / key), '--no-create-home', '--shell', '/usr/sbin/nologin', name])
+    return name
+
+def deploy_worker_source(ftp_home, app_dir, project_key, project_id, app_user, service_names, entry_points, retention, docker_components, scopes=None):
+    config = {
+        'ftp_home': str(ftp_home), 'app_dir': str(app_dir), 'project_key': project_key,
+        'project_id': project_id, 'services': service_names, 'entries': entry_points,
+        'retention': retention, 'state': str(DEPLOY_STATE / (project_key + '.sha')), 'app_user': app_user, 'docker_components': docker_components
+    }
+    if scopes:
+        config['scopes'] = scopes
+    return '''#!/usr/bin/env python3
+import fcntl, http.client, json, os, pwd, re, shutil, stat, subprocess, sys, tempfile, time
+from pathlib import Path
+
+def fail(message, staging=None):
+    print(f'Deployment failed: {message}', file=sys.stderr, flush=True)
+    if staging is not None:
+        shutil.rmtree(staging, ignore_errors=True)
+    sys.exit(1)
+
+class DockerUpstreamUnavailable(Exception):
+    pass
+
+def verify_docker_upstream(port):
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        try:
+            connection.request('GET', '/')
+            connection.getresponse().close()
+            return
+        except (OSError, http.client.HTTPException):
+            time.sleep(1)
+        finally:
+            connection.close()
+    raise DockerUpstreamUnavailable(f'No HTTP response from the Docker upstream on port {port}.')
+
+def write_unit(path, content, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+        next_path = Path(temporary.name)
+        try:
+            temporary.write(content)
+            temporary.flush()
+            os.fchmod(temporary.fileno(), mode)
+            os.replace(next_path, path)
+        finally:
+            next_path.unlink(missing_ok=True)
+
+C = json.loads(''' + repr(json.dumps(config, separators=(',', ':'))) + ''')
+args = sys.argv[1:]
+if 'scopes' in C:
+    if len(args) != 2 or args[0] != '--panel-artifact' or args[1] not in C['scopes']: sys.exit(1)
+    C.update(C['scopes'][args[1]])
+    args = args[:1]
+root = Path(C['app_dir']); incoming = Path(C['ftp_home']) / 'incoming'; current = root / 'current'
+if args == ['--panel-artifact']: incoming = root / 'artifact-incoming'
+elif args: sys.exit(1)
+lock_path = Path('/run/lock/vps-panel-' + C['project_key'] + '.lock')
+lock_path.parent.mkdir(parents=True, exist_ok=True)
+with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
+    info = os.fstat(lock.fileno())
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+        fail('The deployment lock must be a root-owned regular file.')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    marker = incoming / 'deploy-id.txt'
+    if not marker.is_file(): sys.exit(0)
+    marker_error = 'incoming/deploy-id.txt must contain a 40-character lowercase commit SHA.'
+    try:
+        deploy_id = marker.read_text(encoding='ascii').strip()
+    except UnicodeDecodeError:
+        fail(marker_error)
+    if not re.fullmatch(r'[a-f0-9]{40}', deploy_id):
+        fail(marker_error)
+    state = Path(C['state']); state.parent.mkdir(parents=True, exist_ok=True)
+    if state.is_file() and state.read_text(encoding='ascii').strip() == deploy_id and current.is_symlink() and current.resolve() == root / 'releases' / deploy_id and current.is_dir(): sys.exit(0)
+    app_upload = incoming / 'app'
+    if not app_upload.is_dir():
+        fail('The incoming/app upload directory is missing.')
+    release = root / 'releases' / deploy_id
+    temp = root / 'releases' / ('.' + deploy_id + '.tmp')
+    root.mkdir(parents=True, exist_ok=True); (root / 'releases').mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(temp, ignore_errors=True); temp.mkdir()
+    result = subprocess.run(['/usr/bin/rsync', '-a', '--delete', str(app_upload) + '/', str(temp) + '/'], check=False)
+    if result.returncode:
+        fail(f'rsync could not copy incoming/app (exit {result.returncode}).', temp)
+    for path in temp.rglob('*'):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            fail('The upload contains a symbolic link or an unsupported file type.', temp)
+    for entry in C['entries']:
+        if entry and not (temp / entry).is_file():
+            fail(f'The upload is missing the configured entry point {entry}.', temp)
+    for image in C['docker_components']:
+        archive = temp / image['archive']
+        if not archive.is_file() or archive.stat().st_size < 1:
+            fail(f'The Docker image archive {image["archive"]} is missing or empty.', temp)
+        expected = 'IMAGE_TAG=' + image['image_prefix'] + ':' + deploy_id
+        image_marker = temp / image['marker']
+        try:
+            image_tag = image_marker.read_text(encoding='ascii').strip()
+        except UnicodeDecodeError:
+            image_tag = None
+        if image_tag != expected:
+            fail(f'The Docker image tag in {image["marker"]} does not match this deployment.', temp)
+    for base, dirs, files in os.walk(temp):
+        os.chown(base, -1, __import__('grp').getgrnam('www-data').gr_gid); os.chmod(base, 0o750)
+        for name in files:
+            item = Path(base) / name
+            st = item.stat(follow_symlinks=False)
+            os.chown(item, pwd.getpwnam(C['app_user']).pw_uid, __import__('grp').getgrnam('www-data').gr_gid, follow_symlinks=False)
+            os.chmod(item, (st.st_mode & 0o111) | 0o640, follow_symlinks=False)
+    unit_path = Path(C['unit_path']) if C.get('unit_path') else None
+    if unit_path:
+        desired = C['unit'].encode('utf-8')
+        write_unit(temp / '.panel-service', desired, 0o640)
+    if release.exists(): shutil.rmtree(release)
+    os.replace(temp, release)
+    previous = os.readlink(current) if current.is_symlink() else None
+    link_tmp = root / 'current.next'
+    try: link_tmp.unlink()
+    except FileNotFoundError: pass
+    link_tmp.symlink_to(release); os.replace(link_tmp, current)
+    previous_unit = None
+    try:
+        if unit_path:
+            installed = unit_path.read_bytes()
+            if installed != desired:
+                previous_unit = installed
+                write_unit(unit_path, desired, 0o644)
+                subprocess.run(['/bin/systemctl', 'daemon-reload'], check=True)
+        for service in C['services']:
+            subprocess.run(['/bin/systemctl', 'enable', service], check=True)
+            subprocess.run(['/bin/systemctl', 'restart', service], check=True, timeout=900)
+            subprocess.run(['/bin/systemctl', 'is-active', '--quiet', service], check=True)
+        for image in C['docker_components']:
+            verify_docker_upstream(image['port'])
+    except Exception as exc:
+        print(f'Deployment failed while activating the release: {exc}', file=sys.stderr, flush=True)
+        if previous_unit is not None:
+            write_unit(unit_path, previous_unit, 0o644)
+            subprocess.run(['/bin/systemctl', 'daemon-reload'], check=False)
+        if previous:
+            rollback = root / 'current.rollback'
+            try: rollback.unlink()
+            except FileNotFoundError: pass
+            rollback.symlink_to(previous); os.replace(rollback, current)
+            for service in C['services']: subprocess.run(['/bin/systemctl', 'restart', service], check=False)
+        else:
+            current.unlink(missing_ok=True)
+        sys.exit(21 if isinstance(exc, DockerUpstreamUnavailable) else 1)
+    state_tmp = state.with_suffix('.tmp'); state_tmp.write_text(deploy_id + '\\n', encoding='ascii'); os.replace(state_tmp, state)
+    releases = sorted((p for p in (root / 'releases').iterdir() if p.is_dir() and re.fullmatch(r'[a-f0-9]{40}', p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+    keep = set(p.name for p in releases[:C['retention']])
+    if current.is_symlink(): keep.add(Path(os.readlink(current)).name)
+    for old in releases:
+        if old.name not in keep: shutil.rmtree(old, ignore_errors=True)
+'''
+
+def nginx_routes(app_dir, components):
+    lines = ['    error_page 502 503 504 =503 /__maintenance.html;',
+             f'    location = /__maintenance.html {{ internal; alias {MAINTENANCE_PAGE}; }}']
+    hosted_react = any(component.get('hostsReact') for component in components)
+    for component in components:
+        if hosted_react and component['technology'] == 'React':
+            continue
+        route = '/' if component.get('hostsReact') else (component.get('route') or '/').rstrip('/') or '/'
+        destination = '.' if len(components) == 1 else component['deploymentDestination']
+        if component['technology'] in ('AspNetCore', 'Node', 'Docker', 'NextJs'):
+            location = route if route == '/' else route + '/'
+            lines += [f'    location {location} {{', '        proxy_intercept_errors on;', f"        proxy_pass http://127.0.0.1:{component['port']};", '        proxy_http_version 1.1;', '        proxy_set_header Host $host;', '        proxy_set_header X-Real-IP $remote_addr;', '        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;', '        proxy_set_header X-Forwarded-Proto $scheme;', '        proxy_set_header Upgrade $http_upgrade;', '        proxy_set_header Connection "upgrade";', '        proxy_read_timeout 90s;', '    }']
+            continue
+        component_id = component.get('componentId')
+        release_root = app_dir / 'components' / component_id if component_id else app_dir
+        root = release_root / 'current' / ('' if destination == '.' else destination)
+        if component['technology'] == 'Php':
+            sockets = sorted(Path('/run/php').glob('php*-fpm.sock'))
+            if not sockets:
+                raise SafeProvisioningError('php-fpm-missing', 'Configuring PHP', 'Install and start PHP-FPM before configuring a PHP project.')
+            socket = sockets[-1]
+            if route == '/':
+                lines += [f'    root {root};', '    index index.php index.html;', '    location / { try_files $uri $uri/ /index.php?$query_string; }',
+                          '    location ~ \\.php$ {', '        include fastcgi_params;', '        try_files $uri =404;',
+                          '        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;', f'        fastcgi_pass unix:{socket};', '    }']
+            else:
+                lines += [f'    location {route}/ {{', f'        alias {root}/;', f'        try_files $uri $uri/ {route}/index.php?$query_string;', '    }',
+                          f'    location ~ ^{route}/(?<php_script>.+\\.php)$ {{', f'        alias {root}/$php_script;',
+                          '        include fastcgi_params;', '        try_files $uri =404;',
+                          '        fastcgi_param SCRIPT_FILENAME $request_filename;', f'        fastcgi_pass unix:{socket};', '    }']
+            continue
+        spa = component['technology'] == 'React' or component.get('spaFallback', False)
+        fallback = '/index.html' if spa else '=404'
+        if route == '/':
+            lines += ['    location / {', f'        root {root};', f'        if (!-d {root}) {{ return 503; }}', f'        if (!-f {root}/index.html) {{ return 503; }}' if spa else '', f'        try_files $uri $uri/ {fallback};', '    }']
+        else:
+            lines += [f'    location = {route} {{', f'        return 301 {route}/;', '    }', f'    location ^~ {route}/ {{', f'        alias {root}/;', f'        try_files $uri $uri/ {route}/index.html;' if spa else '        try_files $uri $uri/ =404;', '    }']
+    return lines
+
+def validate_domains(domains):
+    if not isinstance(domains, list) or not 1 <= len(domains) <= 20:
+        raise SafeProvisioningError('invalid-domains', 'Validating domains', 'Provide between one and twenty domains.')
+    seen = set()
+    for domain in domains:
+        if not isinstance(domain, dict) or not isinstance(domain.get('hostName'), str):
+            raise SafeProvisioningError('invalid-domain', 'Validating domains', 'A domain entry is invalid.')
+        host = domain['hostName']
+        if not DOMAIN_RE.fullmatch(host.removeprefix('*.')) or len(host) > 253 or host.lower() != host or host in seen:
+            raise SafeProvisioningError('invalid-domain', 'Validating domains', 'Domains must be unique lowercase DNS hostnames.')
+        if any(not isinstance(domain.get(field), bool) for field in ('isPrimary', 'sslEnabled', 'redirectToPrimary', 'redirectHttpToHttps')):
+            raise SafeProvisioningError('invalid-domain', 'Validating domains', 'Domain settings must be true or false.')
+        if host.startswith('*.') and (domain['isPrimary'] or not domain['sslEnabled']):
+            raise SafeProvisioningError('invalid-wildcard', 'Validating domains', 'A wildcard must be a secondary domain with SSL enabled.')
+        seen.add(host)
+    if sum(bool(item['isPrimary']) for item in domains) != 1 or any(item['isPrimary'] and item['redirectToPrimary'] for item in domains):
+        raise SafeProvisioningError('invalid-primary', 'Validating domains', 'Exactly one primary domain is required and it cannot redirect to itself.')
+    return domains
+
+def domain_cert_name(key, host):
+    return 'vps-panel-' + key + '-' + hashlib.sha256(host.encode('ascii')).hexdigest()[:12]
+
+def certificate_names(key, host):
+    return (domain_cert_name(key, host), 'vps-panel-' + key)
+
+def certificate_expiry(name, host):
+    directory = ACME_ROOT / 'live' / name
+    chain = directory / 'fullchain.pem'
+    if not chain.is_file() or not (directory / 'privkey.pem').is_file():
+        return None
+    result = run(['/usr/bin/openssl', 'x509', '-in', str(chain), '-noout', '-enddate', '-ext', 'subjectAltName'], check=False)
+    names = re.findall(r'DNS:([^,\s]+)', result.stdout, re.IGNORECASE)
+    if result.returncode != 0 or host.lower() not in {name.lower() for name in names}:
+        return None
+    expiry = re.search(r'^notAfter=(.+)$', result.stdout, re.MULTILINE)
+    if expiry is None:
+        return None
+    try:
+        return datetime.strptime(expiry[1], '%b %d %H:%M:%S %Y %Z').replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+def render_domain_sites(req, key, app_dir, components, domains, certificates, host_components=None):
+    primary = next(item for item in domains if item['isPrimary'])
+    local = req.get('localOnly') is True
+    result = ['# Managed by VPS Panel: ' + req['projectId']]
+    routes = nginx_routes(app_dir, components)
+    listeners = ['    listen 127.0.0.1:80;'] if local else ['    listen 80;', '    listen [::]:80;']
+    for item in domains:
+        host = item['hostName']
+        host_routes = nginx_routes(app_dir, host_components[host]) if host_components else routes
+        certificate = certificates.get(host)
+        # ACME wildcard certificates cover a single DNS label.
+        name = '~^[a-z0-9-]+[.]' + host[2:].replace('.', '[.]') + '$' if host.startswith('*.') else host
+        if local and item['isPrimary']:
+            name += ' ' + key + '.localhost'
+        host_settings = [f'    server_name {name};', '    client_max_body_size 32m;']
+        result += ['server {', *listeners, *host_settings,
+                   '    location ^~ /.well-known/acme-challenge/ {', f'        root {ACME_WEBROOT};',
+                   '        default_type text/plain;', '        try_files $uri =404;', '    }']
+        primary_scheme = 'https' if primary['hostName'] in certificates else 'http'
+        primary_redirect = f'    location / {{ return 301 {primary_scheme}://{primary["hostName"]}$request_uri; }}'
+        if not local and item['sslEnabled'] and not certificate:
+            result += ['    error_page 503 /__maintenance.html;',
+                       f'    location = /__maintenance.html {{ internal; alias {MAINTENANCE_PAGE}; }}',
+                       '    location / { return 503; }']
+        elif item['redirectToPrimary']:
+            result.append(primary_redirect)
+        elif certificate and item['redirectHttpToHttps']:
+            result.append('    location / { return 301 https://$host$request_uri; }')
+        else:
+            result.extend(host_routes)
+        result += ['}', '']
+        if certificate:
+            path = ACME_ROOT / 'live' / certificate
+            result += ['server {', '    listen 443 ssl;', '    listen [::]:443 ssl;', *host_settings,
+                       f'    ssl_certificate {path}/fullchain.pem;', f'    ssl_certificate_key {path}/privkey.pem;',
+                       '    ssl_protocols TLSv1.2 TLSv1.3;',
+                       '    add_header Strict-Transport-Security "max-age=31536000" always;']
+            result.extend([primary_redirect] if item['redirectToPrimary'] else host_routes)
+            result += ['}', '']
+    return '\n'.join(result) + '\n'
+
+def managed_site(key, project_id, allow_create=False):
+    site = NGINX_AVAILABLE / f'vps-panel-{key}.conf'
+    enabled = NGINX_ENABLED / site.name
+    marker = '# Managed by VPS Panel: ' + project_id
+    if site.is_symlink() or (site.exists() and (not site.is_file() or site.stat().st_uid != 0)):
+        raise SafeProvisioningError('untrusted-project', 'Validating domains', 'The managed project site is untrusted.')
+    old = site.read_text(encoding='utf-8') if site.exists() else None
+    linked = enabled.is_symlink() and enabled.resolve() == site.resolve()
+    if (old is not None and old.partition('\n')[0] != marker
+            or not linked and (enabled.exists() or enabled.is_symlink())
+            or not allow_create and (old is None or not linked)):
+        raise SafeProvisioningError('untrusted-project', 'Validating domains', 'The managed project site is missing or untrusted.')
+    return site, enabled, old, linked
+
+def server_names(config):
+    config = re.sub(r'(?m)#.*$', '', config)
+    for names in re.findall(r'(?:^|[{};\s])server_name\s+([^;]+);', config):
+        for name in names.lower().split():
+            prefix = '~^[a-z0-9-]+[.]'
+            if name.startswith(prefix) and name.endswith('$'):
+                yield '*.' + name[len(prefix):-1].replace('[.]', '.')
+            else:
+                yield name.strip('"\'').rstrip('.')
+
+def configured_certificates(config):
+    certificates = {}
+    for block in re.split(r'(?m)^\s*server\s*\{', config):
+        reference = re.search(r'(?m)^\s*ssl_certificate\s+/etc/letsencrypt/live/([a-z0-9-]+)/fullchain\.pem;', block)
+        if reference:
+            certificates.update((host, reference[1]) for host in server_names(block))
+    return certificates
+
+def conflicting_host(requested, assigned):
+    if requested == assigned:
+        return True
+    # Nginx wildcard literals can cover multiple labels. Reserve the entire suffix.
+    for wildcard, other in ((requested, assigned), (assigned, requested)):
+        if wildcard.startswith(('*.','.')) and other.endswith('.' + wildcard.lstrip('*.')):
+            return True
+        if wildcard.startswith('.') and other == wildcard[1:]:
+            return True
+        if wildcard.endswith('.*') and other.startswith(wildcard[:-1]):
+            return True
+    return False
+
+def validate_site_names(site, domains):
+    files = list(NGINX_ENABLED.iterdir()) + list((NGINX_AVAILABLE.parent / 'conf.d').glob('*.conf'))
+    for other in files:
+        if other == NGINX_ENABLED / site.name or not other.is_file():
+            continue
+        assigned = set(server_names(other.read_text(encoding='utf-8', errors='replace')))
+        if any(conflicting_host(item['hostName'], name) for item in domains for name in assigned):
+            raise SafeProvisioningError('domain-conflict', 'Validating domains', 'A domain overlaps another enabled Nginx site.')
+
+def dns_challenge_arguments(host):
+    zones = DNS_CHALLENGE / 'zones'
+    auth = DNS_CHALLENGE / 'authenticate'
+    cleanup = DNS_CHALLENGE / 'cleanup'
+    paths = (DNS_CHALLENGE, zones, auth, cleanup)
+    if (not all(path.exists() and not path.is_symlink() and path.stat().st_uid == 0 and not path.stat().st_mode & 0o022 for path in paths)
+            or not zones.is_file() or not all(path.is_file() and os.access(path, os.X_OK) for path in (auth, cleanup))
+            or host[2:] not in {line.partition('#')[0].strip() for line in zones.read_text(encoding='utf-8').splitlines()}):
+        raise SafeProvisioningError('dns-provider-required', 'Validating wildcard', 'Configure the host DNS challenge provider for this wildcard zone.')
+    return ['--manual', '--preferred-challenges', 'dns', '--manual-auth-hook', str(auth), '--manual-cleanup-hook', str(cleanup)]
+
+def verify_http_challenge(host):
+    try:
+        addresses = {row[4][0] for row in socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)}
+        resolved = [ipaddress.ip_address(address) for address in addresses]
+        if not resolved or any(not address.is_global or address.is_multicast for address in resolved):
+            raise ValueError('Non-public DNS result')
+    except (OSError, ValueError) as exc:
+        raise SafeProvisioningError('dns-pending', 'Checking domain DNS', 'The domain must resolve exclusively to public addresses before SSL issuance.') from exc
+    token = uuid.uuid4().hex
+    challenge = ACME_WEBROOT / '.well-known' / 'acme-challenge' / token
+    atomic_write(challenge, token, 0o644)
+    try:
+        for address in sorted(addresses):
+            connection = http.client.HTTPConnection(address, timeout=4)
+            try:
+                connection.request('GET', '/.well-known/acme-challenge/' + token, headers={'Host': host})
+                response = connection.getresponse()
+                if response.status != 200 or response.read(len(token) + 1) != token.encode('ascii'):
+                    raise ValueError('Unexpected challenge response')
+            finally:
+                connection.close()
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise SafeProvisioningError('challenge-pending', 'Checking HTTP challenge', 'Every public DNS address must serve the ACME challenge from this VPS on port 80.') from exc
+    finally:
+        challenge.unlink(missing_ok=True)
+
+def certbot_path():
+    bundled = Path('/opt/vps-panel-certbot/bin/certbot')
+    certbot = str(bundled) if bundled.is_file() else shutil.which('certbot', path='/usr/bin:/bin')
+    if not certbot:
+        raise SafeProvisioningError('certbot-missing', 'Issuing SSL', 'Install Certbot before enabling SSL.')
+    return certbot
+
+def issue_certificate(key, host, force):
+    certbot = certbot_path()
+    if host.startswith('*.'):
+        challenge = dns_challenge_arguments(host)
+    else:
+        verify_http_challenge(host)
+        challenge = ['--webroot', '--webroot-path', str(ACME_WEBROOT)]
+    name = domain_cert_name(key, host)
+    command = [certbot, 'certonly', '--non-interactive', '--agree-tos', '--register-unsafely-without-email',
+               '--no-directory-hooks', *challenge, '--cert-name', name, '-d', host]
+    command.append('--force-renewal' if force else '--keep-until-expiring')
+    try:
+        result = run(command, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise SafeProvisioningError('certificate-timeout', 'Issuing SSL', 'Certificate issuance timed out. Check DNS and the ACME challenge configuration.') from exc
+    if result.returncode != 0:
+        raise SafeProvisioningError('certificate-failed', 'Issuing SSL', 'Let’s Encrypt could not issue the certificate. Check the challenge configuration and the Certbot log.')
+    expiry = certificate_expiry(name, host)
+    if expiry is None or expiry <= datetime.now(timezone.utc):
+        raise SafeProvisioningError('certificate-invalid', 'Issuing SSL', 'The issued certificate could not be verified for this hostname.')
+    return name, expiry
+
+def ensure_certificate_renewal():
+    hook = ACME_ROOT / 'renewal-hooks/deploy/vps-panel-nginx'
+    if not hook.exists():
+        atomic_write(hook, '#!/bin/sh\n/usr/bin/flock /run/vps-panel-helper.lock /bin/sh -c \'/usr/sbin/nginx -t && /bin/systemctl reload nginx\'\n', 0o750)
+    service = SYSTEMD / 'vps-panel-certbot-renew.service'
+    timer = SYSTEMD / 'vps-panel-certbot-renew.timer'
+    if not service.exists():
+        atomic_write(service, '[Unit]\nDescription=Renew VPS Panel certificates\n[Service]\nType=oneshot\nExecStart=' + certbot_path() + ' renew --quiet\n', 0o644)
+    if not timer.exists():
+        atomic_write(timer, '[Unit]\nDescription=Check certificate renewal twice daily\n[Timer]\nOnCalendar=*-*-* 00,12:00:00\nRandomizedDelaySec=3600\nPersistent=true\n[Install]\nWantedBy=timers.target\n', 0o644)
+    run(['/bin/systemctl', 'daemon-reload'])
+    run(['/bin/systemctl', 'enable', '--now', timer.name])
+
+def reload_site():
+    validation = run(['/usr/sbin/nginx', '-t'], check=False)
+    if validation.returncode != 0 or 'conflicting server name' in validation.stderr:
+        raise SafeProvisioningError('nginx-config-invalid', 'Validating Nginx', 'Nginx rejected the configuration or found a duplicate server name.')
+    run(['/bin/systemctl', 'reload', 'nginx'])
+
+def domain_identity(req):
+    key, project_id = req.get('projectKey'), req.get('projectId')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key) or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id):
+        raise SafeProvisioningError('invalid-project', 'Validating domains', 'The project identity is invalid.')
+    return key, project_id
+
+def read_domain_certificates(req):
+    key, project_id = domain_identity(req)
+    domains = validate_domains(req.get('domains'))
+    _, _, site, _ = managed_site(key, project_id)
+    configured = configured_certificates(site)
+    statuses = []
+    now = datetime.now(timezone.utc)
+    for item in domains:
+        host = item['hostName']
+        if not item['sslEnabled']:
+            continue
+        name = configured.get(host)
+        expiry = certificate_expiry(name, host) if name in certificate_names(key, host) else None
+        status = 'Pending SSL'
+        if expiry is not None:
+            status = 'Active' if expiry > now else 'Expired'
+        statuses.append({'hostName': host, 'status': status,
+                         'expiresAt': expiry.isoformat() if expiry is not None else None})
+    return {'succeeded': True, 'stage': 'Certificate status checked', 'certificates': statuses}
+
+def configure_domains(req, allow_create=False, host_components=None):
+    key, project_id = domain_identity(req)
+    domains = validate_domains(req.get('domains'))
+    primary = next(item for item in domains if item['isPrimary'])
+    renew_host = req.get('renewHost')
+    issue_host = req.get('issueHost')
+    local = req.get('localOnly') is True
+    reconcile_only = req.get('reconcileOnly') is True or local
+    if local and renew_host is not None:
+        raise SafeProvisioningError('local-ssl-disabled', 'Issuing SSL', 'Project certificates are disabled in local-only mode.')
+    if renew_host is not None and renew_host not in {item['hostName'] for item in domains if item['sslEnabled']}:
+        raise SafeProvisioningError('invalid-renewal', 'Validating domains', 'The selected SSL domain is not configured.')
+    components = req.get('components')
+    expected_user = f"ftp_{''.join(char for char in key if char.isascii() and char.isalnum())[:12]}_{project_id.replace('-', '')[:8]}"
+    validate_request(dict(req, operation='reconcileProject', domain=primary['hostName'],
+                          ftpUsername=expected_user, ftpPassword='A' * 32))
+    site, enabled, old, linked = managed_site(key, project_id, allow_create)
+    validate_site_names(site, domains)
+    configured = configured_certificates(old or '')
+    certificates, expiries, errors = {}, {}, {}
+    now = datetime.now(timezone.utc)
+    for item in domains:
+        host = item['hostName']
+        if local or not item['sslEnabled']:
+            continue
+        for name in certificate_names(key, host):
+            expiry = certificate_expiry(name, host)
+            if expiry and name == configured.get(host) and expiry > now:
+                certificates[host], expiries[host] = name, expiry
+                break
+            if expiry and expiry > now and (host not in expiries or expiry > expiries[host]):
+                certificates[host], expiries[host] = name, expiry
+        if host.startswith('*.') and host not in certificates and not reconcile_only and issue_host in (None, host):
+            dns_challenge_arguments(host)
+
+    if old is not None:
+        atomic_write(SITE_BACKUPS / project_id / site.name, old, 0o600)
+    if not MAINTENANCE_PAGE.is_file():
+        atomic_write(MAINTENANCE_PAGE, MAINTENANCE_HTML, 0o644)
+    app_dir = APP_ROOT / key
+    if components[0].get('componentId') and not all(
+            (app_dir / 'components' / component['componentId']).is_dir() for component in components):
+        components = [dict(component, componentId=None) for component in components]
+    config = render_domain_sites(req, key, app_dir, components, domains, certificates, host_components)
+    try:
+        if config != old or not linked:
+            atomic_write(site, config, 0o644)
+            if not linked:
+                enabled.symlink_to(site)
+            reload_site()
+        for item in domains:
+            host = item['hostName']
+            if (reconcile_only or not item['sslEnabled'] or (issue_host is not None and issue_host != host)
+                    or (renew_host is not None and renew_host != host) or (host in certificates and renew_host != host)):
+                continue
+            try:
+                certificates[host], expiries[host] = issue_certificate(key, host, force=host == renew_host and host in certificates)
+            except SafeProvisioningError as exc:
+                if renew_host is not None:
+                    raise
+                errors[host] = exc
+        if not reconcile_only and certificates:
+            ensure_certificate_renewal()
+        updated = render_domain_sites(req, key, app_dir, components, domains, certificates, host_components)
+        if updated != config or renew_host is not None:
+            atomic_write(site, updated, 0o644)
+            reload_site()
+    except Exception:
+        if not linked:
+            enabled.unlink(missing_ok=True)
+        if old is None:
+            site.unlink(missing_ok=True)
+        else:
+            atomic_write(site, old, 0o644)
+        reload_site()
+        raise
+
+    now = datetime.now(timezone.utc)
+    statuses = []
+    for item in domains:
+        host = item['hostName']
+        expiry = expiries.get(host)
+        error = errors.get(host)
+        status = 'Disabled'
+        if expiry:
+            status = 'Active' if expiry > now else 'Expired'
+        elif item['sslEnabled'] and not local:
+            status = 'Pending DNS' if error and error.code == 'dns-pending' else 'Pending SSL'
+        statuses.append({'hostName': host, 'status': status, 'expiresAt': expiry.isoformat() if expiry else None,
+                         'safeError': error.message if error else None})
+    return {'succeeded': True, 'stage': 'Domains configured', 'errorCode': None,
+            'safeMessage': 'Domains are active. Some certificates are pending.' if errors else 'Nginx domain configuration is active.',
+            'certificates': statuses}
+
+def deployment_artifacts(req, key, project_id, ftp_home, appuser, components):
+    project_dir = APP_ROOT / key
+    env_dir = Path('/etc/vps-panel/environment')
+    docker_env_dir = Path('/etc/vps-panel/docker-environment')
+    units = {}
+    service_names, entries, docker_components = [], [], []
+    scopes = {}
+    hosted_react = any(component.get('hostsReact') for component in components)
+    for index, component in enumerate(components):
+        if hosted_react and component['technology'] == 'React':
+            continue
+        component_id = component.get('componentId')
+        app_dir = project_dir / 'components' / component_id if component_id else project_dir
+        service_start, entry_start, docker_start = len(service_names), len(entries), len(docker_components)
+        if component['technology'] in ('AspNetCore', 'Node', 'Docker', 'NextJs'):
+            service = f'vps-panel-{key}-{index + 1}'
+            if not re.fullmatch(r'[a-zA-Z0-9_.@-]{1,80}', service):
+                raise SafeProvisioningError('invalid-service-name', 'Configuring app service', 'An app service name is invalid.')
+            service_names.append(service + ('' if service.endswith('.service') else '.service'))
+            destination = '' if len(components) == 1 else component['deploymentDestination'] + '/'
+            if component['technology'] in ('Docker', 'NextJs'):
+                archive = destination + 'vps-docker-image.tar'
+                marker = destination + 'vps-docker-image.env'
+                image_prefix = f'vps-panel-{key}-{index + 1}'
+                container = f'vps-panel-{key}-{index + 1}'
+                entries.append(marker)
+                port = component['port']
+                docker_components.append({'archive': archive, 'marker': marker, 'image_prefix': image_prefix, 'port': port})
+                port_env = f' --env PORT={port}' if component['technology'] == 'NextJs' else ''
+                unit = '\n'.join(['[Unit]', f'Description=VPS Panel Docker project {key} component {index + 1}', 'After=docker.service', 'Requires=docker.service', '', '[Service]', 'Type=simple', 'EnvironmentFile=' + str(app_dir / 'current' / marker), f'ExecStartPre=/usr/bin/docker image load --input {app_dir}/current/{archive}', 'ExecStartPre=-/usr/bin/docker tag localhost/${IMAGE_TAG} ${IMAGE_TAG}', f'ExecStartPre=-/usr/bin/docker rm --force {container}', f'ExecStart=/usr/bin/docker run --rm --name {container} --publish 127.0.0.1:{port}:{port} --env-file {docker_env_dir / key}{port_env} $IMAGE_TAG', f'ExecStop=/usr/bin/docker stop --time 15 {container}', 'Restart=on-failure', 'RestartSec=5', 'TimeoutStartSec=900', 'NoNewPrivileges=true', 'PrivateTmp=true', '', '[Install]', 'WantedBy=multi-user.target', ''])
+            elif component['technology'] == 'Node':
+                entries.append(destination + component['entryPoint'])
+                unit = '\n'.join(['[Unit]', f'Description=VPS Panel Node project {key} component {index + 1}', 'After=network.target', '', '[Service]', 'Type=simple', f'User={appuser}', f'Group={appuser}', 'SupplementaryGroups=www-data', f'WorkingDirectory={app_dir}/current', f"ExecStart=/usr/bin/node {app_dir}/current/{destination}{component['entryPoint']}", f'EnvironmentFile=-{env_dir / key}', f"Environment=PORT={component['port']}", 'Environment=NODE_ENV=production', 'Restart=on-failure', 'RestartSec=5', 'NoNewPrivileges=true', 'PrivateTmp=true', 'ProtectSystem=strict', f'ReadOnlyPaths={app_dir}', '', '[Install]', 'WantedBy=multi-user.target', ''])
+            else:
+                entries.append(destination + component['entryPoint'])
+                working_directory = app_dir / 'current'
+                if component.get('hostsReact'):
+                    entries.append(destination + 'wwwroot/index.html')
+                    working_directory /= destination
+                unit = '\n'.join(['[Unit]', f'Description=VPS Panel project {key} component {index + 1}', 'After=network.target', '', '[Service]', 'Type=simple', f'User={appuser}', f'Group={appuser}', 'SupplementaryGroups=www-data', f'WorkingDirectory={working_directory}', f"ExecStart=/usr/bin/dotnet {app_dir}/current/{destination}{component['entryPoint']}", f'EnvironmentFile=-{env_dir / key}', f"Environment=ASPNETCORE_URLS=http://127.0.0.1:{component['port']}", 'Restart=on-failure', 'RestartSec=5', 'NoNewPrivileges=true', 'PrivateTmp=true', 'ProtectSystem=strict', f'ReadOnlyPaths={app_dir}', '', '[Install]', 'WantedBy=multi-user.target', ''])
+            units[SYSTEMD / service_names[-1]] = unit
+        else:
+            destination = '' if len(components) == 1 else component['deploymentDestination'] + '/'
+            entries.append(destination + ('index.php' if component['technology'] == 'Php' else 'index.html'))
+        if component_id:
+            service = service_names[service_start:]
+            scopes[component_id] = {
+                'app_dir': str(app_dir), 'state': str(app_dir / 'state.sha'),
+                'services': service, 'entries': entries[entry_start:],
+                'docker_components': docker_components[docker_start:]
+            }
+            if service:
+                unit_path = SYSTEMD / service[0]
+                scopes[component_id].update(unit_path=str(unit_path), unit=units[unit_path])
+    worker_path = LIB / 'deploy' / (key + '.py')
+    path_unit = SYSTEMD / f'vps-panel-deploy-{key}.path'
+    service_unit = SYSTEMD / f'vps-panel-deploy@{key}.service'
+    units[service_unit] = '\n'.join([
+        '[Unit]', f'Description=Deploy project {key}', '', '[Service]', 'Type=oneshot', 'TimeoutStartSec=1800',
+        'StandardOutput=journal', 'StandardError=journal', f'ExecStart=/usr/bin/python3 {worker_path}', '',
+    ])
+    marker_path = ftp_home / 'incoming' / 'deploy-id.txt'
+    units[path_unit] = '\n'.join(['[Unit]', f'Description=Watch deployment marker for {key}', '', '[Path]', f'PathChanged={marker_path}', f'Unit={service_unit.name}', '', '[Install]', 'WantedBy=multi-user.target', ''])
+    worker = deploy_worker_source(ftp_home, project_dir, key, project_id, appuser, service_names,
+                                  entries, req.get('rollbackRetention', 5), docker_components, scopes)
+    return worker_path, worker, units, service_names, path_unit
+
+def prepare_component_releases(app_dir, components, app_group):
+    scoped_dirs = app_dir / 'components'
+    scoped_dirs.mkdir(mode=0o750, exist_ok=True)
+    if scoped_dirs.is_symlink() or scoped_dirs.stat().st_uid != 0:
+        raise SafeProvisioningError('unsafe-component-root', 'Preparing components', 'The component deployment directory is invalid.')
+    os.chown(scoped_dirs, 0, app_group)
+    legacy_current = app_dir / 'current'
+    legacy_release = legacy_current.resolve() if legacy_current.is_symlink() else None
+    if legacy_release is not None and (legacy_release.parent != app_dir / 'releases'
+                                       or not SHA_RE.fullmatch(legacy_release.name) or not legacy_release.is_dir()):
+        raise SafeProvisioningError('unsafe-current-release', 'Preparing components', 'The existing project release is invalid.')
+    for index, component in enumerate(components, 1):
+        root = scoped_dirs / component['componentId']
+        releases = root / 'releases'
+        for directory in (root, releases):
+            directory.mkdir(mode=0o750, exist_ok=True)
+            if directory.is_symlink() or directory.stat().st_uid != 0:
+                raise SafeProvisioningError('unsafe-component-root', 'Preparing components', 'A component deployment directory is invalid.')
+            os.chown(directory, 0, app_group)
+        service = (f'vps-panel-{app_dir.name}-{index}.service'
+                   if component['technology'] in ('AspNetCore', 'Node', 'Docker', 'NextJs') else '')
+        atomic_write(root / 'service', service + '\n', 0o640)
+        current = root / 'current'
+        if current.is_symlink() or legacy_release is None:
+            continue
+        destination = component['deploymentDestination']
+        source = legacy_release / destination
+        if not source.is_dir():
+            continue
+        if not source.resolve().is_relative_to(legacy_release):
+            raise SafeProvisioningError('unsafe-current-release', 'Preparing components', 'The existing component release is invalid.')
+        seed = releases / legacy_release.name
+        if not seed.exists():
+            with tempfile.TemporaryDirectory(prefix='.seed-', dir=releases) as temp:
+                staging = Path(temp) / 'release'
+                payload = staging / destination
+                payload.mkdir(mode=0o750, parents=True)
+                for directory in (payload, *payload.parents):
+                    if not directory.is_relative_to(staging):
+                        break
+                    os.chown(directory, 0, app_group)
+                    os.chmod(directory, 0o750)
+                run(['/usr/bin/rsync', '-a', '--safe-links', str(source) + '/', str(payload) + '/'])
+                os.replace(staging, seed)
+        current.symlink_to(seed)
+        atomic_write(root / 'state.sha', legacy_release.name + '\n', 0o640)
+
+def provision(req):
+    key, project_id, ftp_username, ftp_password, components = validate_request(req)
+    if not shutil.which('nginx') or not NGINX_AVAILABLE.is_dir() or not NGINX_ENABLED.is_dir():
+        raise SafeProvisioningError('nginx-not-installed', 'Configuring Nginx', 'Nginx is not installed with the expected Ubuntu sites-enabled layout.')
+    domains = req.get('domains') or [
+        {'hostName': name.lower(), 'isPrimary': index == 0, 'sslEnabled': bool(req.get('sslEnabled')),
+         'redirectToPrimary': False, 'redirectHttpToHttps': bool(req.get('sslEnabled'))}
+        for index, name in enumerate(filter(None, (req['domain'], req.get('apiSubdomain'), *(req.get('additionalDomains') or []))))
+    ]
+    validate_domains(domains)
+    site, _, _, _ = managed_site(key, project_id, allow_create=True)
+    validate_site_names(site, domains)
+    app_dir = APP_ROOT / key
+    ftp_home = FTP_ROOT / ftp_username
+    app_dir.mkdir(parents=True, exist_ok=True)
+    (app_dir / 'releases').mkdir(exist_ok=True)
+    appuser = service_user(key, project_id)
+    env_dir = Path('/etc/vps-panel/environment')
+    env_dir.mkdir(parents=True, exist_ok=True)
+    env_lines = []
+    for name, value in sorted(req.get('environmentVariables', {}).items()):
+        escaped = value.replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))
+        env_lines.append(f'{name}="{escaped}"')
+    environment_text = chr(10).join(env_lines) + (chr(10) if env_lines else '')
+    previous_environment = (env_dir / key).read_text() if (env_dir / key).is_file() else None
+    atomic_write(env_dir / key, environment_text, 0o600)
+    docker_env_dir = Path('/etc/vps-panel/docker-environment')
+    docker_env_dir.mkdir(parents=True, exist_ok=True)
+    docker_environment = {**req.get('environmentVariables', {})}
+    if any(component['technology'] in ('Docker', 'NextJs') for component in components):
+        docker_environment.setdefault('HOSTNAME', '0.0.0.0')
+    docker_env_lines = [f'{name}={value}' for name, value in sorted(docker_environment.items())]
+    atomic_write(docker_env_dir / key, chr(10).join(docker_env_lines) + (chr(10) if docker_env_lines else ''), 0o600)
+    run(['/usr/sbin/usermod', '--append', '--groups', 'www-data', appuser])
+    app_group = grp.getgrnam('www-data').gr_gid
+    os.chown(app_dir, 0, app_group); os.chmod(app_dir, 0o750)
+    os.chown(app_dir / 'releases', 0, app_group); os.chmod(app_dir / 'releases', 0o750)
+    ftp_home = ensure_vsftpd(ftp_username, ftp_home, ftp_password)
+    worker_path, worker, units, service_names, path_unit = deployment_artifacts(req, key, project_id, ftp_home, appuser, components)
+    independent = bool(components[0].get('componentId'))
+    configured = app_dir / 'components' / 'configured'
+    if independent:
+        if path_unit.is_file():
+            run(['/bin/systemctl', 'disable', '--now', path_unit.name])
+        # The legacy watcher might already have started a deployment.
+        lock_path = LOCK_ROOT / ('vps-panel-' + key + '.lock')
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            prepare_component_releases(app_dir, components, app_group)
+    atomic_write(worker_path, worker, 0o750)
+    first_split = independent and not configured.is_file() and (app_dir / 'current').is_symlink()
+    legacy_units = [path for path in (SYSTEMD / f'vps-panel-{key}-{index}.service' for index in (1, 2))
+                    if first_split and path.is_file() and not path.is_symlink() and path.stat().st_uid == 0]
+    changed_services = {path.name for path, content in units.items() if path.name in service_names
+                        and (not path.is_file() or path.read_text() != content)}
+    if independent and configured.is_file():
+        # Keep the unit that matches the live release until the new artifact is ready.
+        for index, component in enumerate(components, 1):
+            path = SYSTEMD / f'vps-panel-{key}-{index}.service'
+            current = app_dir / 'components' / component['componentId'] / 'current'
+            if current.is_symlink() and path.is_file():
+                units.pop(path, None)
+                changed_services.discard(path.name)
+    for path, content in units.items():
+        atomic_write(path, content, 0o644)
+    result = configure_domains(dict(req, domains=domains), allow_create=True)
+    for legacy_unit in legacy_units:
+        run(['/bin/systemctl', 'stop', legacy_unit.name])
+        if legacy_unit not in units:
+            run(['/bin/systemctl', 'disable', legacy_unit.name])
+            legacy_unit.unlink()
+    run(['/bin/systemctl', 'daemon-reload'])
+    if independent:
+        services_to_restart = []
+        for index, component in enumerate(components, 1):
+            service = f'vps-panel-{key}-{index}.service'
+            root = app_dir / 'components' / component['componentId']
+            if (service in service_names and (root / 'current').is_symlink()
+                    and (not configured.is_file() or service in changed_services or environment_text != previous_environment)):
+                snapshot = root / 'current' / '.panel-service'
+                if not configured.is_file() and not snapshot.exists():
+                    atomic_write(snapshot, (SYSTEMD / service).read_text(encoding='utf-8'), 0o640)
+                services_to_restart.append(service)
+    else:
+        run(['/bin/systemctl', 'enable', '--now', path_unit.name])
+        services_to_restart = service_names if (app_dir / 'current').is_symlink() else []
+    if services_to_restart:
+        try:
+            for service_name in services_to_restart:
+                if first_split:
+                    run(['/bin/systemctl', 'enable', service_name])
+                run(['/bin/systemctl', 'restart', service_name])
+                run(['/bin/systemctl', 'is-active', '--quiet', service_name])
+        except SafeProvisioningError as exc:
+            raise SafeProvisioningError('service-restart-failed', 'Applying project environment and services', 'Project services could not be restarted with the saved configuration.') from exc
+    if independent:
+        atomic_write(configured, project_id + '\n', 0o640)
+    statuses = result['certificates']
+    if any(item['status'].startswith('Pending') for item in statuses):
+        result['stage'] = 'Provisioned; HTTPS pending'
+    elif any(item['status'] == 'Active' for item in statuses):
+        result['stage'] = 'Provisioned with HTTPS'
+    else:
+        result['stage'] = 'Provisioned'
+    return result
+
+
+def workflow_file(project_id):
+    return LIB / 'workflows' / (project_id + '.yml')
+
+def replace_deployment_artifacts(worker_path, worker, units, workflow_path, workflow):
+    compile(worker, str(worker_path), 'exec')
+    files = {worker_path: (worker, 0o750), workflow_path: (workflow, 0o640)}
+    files.update((path, (content, 0o644)) for path, content in units.items())
+    previous = {}
+    for path, (content, mode) in files.items():
+        if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_uid != 0)):
+            raise SafeProvisioningError('untrusted-artifact', 'Checking deployment files', 'An existing deployment file is untrusted.')
+        old = (path.read_bytes().decode('utf-8'), stat.S_IMODE(path.stat().st_mode)) if path.exists() else None
+        if old != (content, mode):
+            previous[path] = old
+    touched = []
+    systemd_changed = any(path in units for path in previous)
+    try:
+        for path in previous:
+            atomic_write(path, *files[path])
+            touched.append(path)
+        if systemd_changed:
+            run(['/usr/bin/systemd-analyze', 'verify', *(str(path) for path in units)])
+            run(['/bin/systemctl', 'daemon-reload'])
+    except Exception:
+        for path in reversed(touched):
+            if previous[path] is None:
+                path.unlink(missing_ok=True)
+            else:
+                atomic_write(path, *previous[path])
+        if systemd_changed:
+            run(['/bin/systemctl', 'daemon-reload'], check=False)
+        raise
+    return set(touched)
+
+def reconfigure_project(req):
+    key, project_id, ftp_username, _, components = validate_request(req, reconfigure=True)
+    workflow = req.get('workflow')
+    if not isinstance(workflow, str) or not workflow.strip() or len(workflow.encode('utf-8')) > 524288 or '\0' in workflow:
+        raise SafeProvisioningError('invalid-workflow', 'Validating workflow', 'The generated workflow is empty or too large.')
+    managed_site(key, project_id)
+    ftp_home = FTP_ROOT / ftp_username
+    try:
+        account = pwd.getpwnam(ftp_username)
+    except KeyError as exc:
+        raise SafeProvisioningError('ftp-user-missing', 'Checking deployment account', 'Provision the project before reconfiguring deployment files.') from exc
+    if account.pw_dir != str(ftp_home) or not (ftp_home / 'incoming').is_dir():
+        raise SafeProvisioningError('ftp-home-conflict', 'Checking deployment account', 'The existing FTP deployment directory could not be verified.')
+    appuser = service_user(key, project_id, create=False)
+    worker_path, worker, units, _, _ = deployment_artifacts(req, key, project_id, ftp_home, appuser, components)
+    workflow_path = workflow_file(project_id)
+    lock_path = Path('/run/lock') / ('vps-panel-' + key + '.lock')
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), 'r+') as lock:
+        info = os.fstat(lock.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise SafeProvisioningError('untrusted-lock', 'Checking deployment lock', 'The existing deployment lock could not be verified.')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise SafeProvisioningError('deployment-running', 'Checking deployment lock', 'Wait for the current deployment to finish, then retry.') from exc
+        updated = replace_deployment_artifacts(worker_path, worker, units, workflow_path, workflow)
+    if not updated:
+        return {'succeeded': True, 'stage': 'Deployment files already current',
+                'safeMessage': 'The CI/CD workflow, Python worker, and systemd units already match the saved project settings.'}
+
+    updated_files = []
+    if workflow_path in updated:
+        updated_files.append('CI/CD workflow')
+    if worker_path in updated:
+        updated_files.append('Python worker')
+    if not updated.isdisjoint(units):
+        updated_files.append('systemd units')
+    return {'succeeded': True, 'stage': 'Deployment files updated',
+            'safeMessage': 'Updated ' + ', '.join(updated_files) + '.'}
+
+def log_unexpected_exception(exc):
+    """Write a root-only diagnostic trace without recording submitted secrets."""
+    trace = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    for secret in sorted((value for value in REQUEST_REDACTIONS if value), key=len, reverse=True):
+        trace = trace.replace(secret, '[REDACTED]')
+    incident = datetime.now(timezone.utc).isoformat()
+    payload = f'[{incident}] {type(exc).__name__}:\n{trace}\n'.encode('utf-8', errors='replace')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(HELPER_LOG, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not os.path.isfile(HELPER_LOG) or info.st_uid != 0:
+            raise PermissionError('helper log must be a regular root-owned file')
+        os.fchmod(fd, 0o600)
+        os.fchown(fd, 0, 0)
+        os.write(fd, payload)
+    finally:
+        os.close(fd)
+
+def read_project_files(req):
+    if req.get('operation') != 'readProjectFiles':
+        raise SafeProvisioningError('unsupported-operation', 'Reading project files', 'This helper operation is not supported.')
+    key, project_id, domain = req.get('projectKey'), req.get('projectId'), req.get('domain')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key) or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id) or not isinstance(domain, str) or not DOMAIN_RE.fullmatch(domain):
+        raise SafeProvisioningError('invalid-project', 'Reading project files', 'The project identity is invalid.')
+    site = NGINX_AVAILABLE / ('vps-panel-' + key + '.conf')
+    if not site.is_file() or site.is_symlink() or site.stat().st_uid != 0:
+        raise SafeProvisioningError('project-not-provisioned', 'Reading project files', 'This project has no trusted VPS configuration.')
+    with site.open(encoding='utf-8') as site_file:
+        managed_identity = site_file.readline().strip()
+    if managed_identity != '# Managed by VPS Panel: ' + project_id:
+        raise SafeProvisioningError('project-not-provisioned', 'Reading project files', 'This project has no trusted VPS configuration.')
+    relative = req.get('path', '')
+    if not isinstance(relative, str) or len(relative) > 512:
+        raise SafeProvisioningError('invalid-path', 'Reading project files', 'The file path is invalid.')
+    parts = [] if relative in ('', '.') else relative.split('/')
+    if len(parts) > 12 or any(not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}', part) or part in ('.', '..') for part in parts):
+        raise SafeProvisioningError('invalid-path', 'Reading project files', 'The file path is invalid.')
+    app_dir, _ = artifact_runtime(key, req.get('componentId'))
+    current = app_dir / 'current'
+    release = current.resolve()
+    if not current.is_symlink() or not re.fullmatch(r'[a-f0-9]{40}', release.name) or release.parent != app_dir / 'releases' or not release.is_dir():
+        raise SafeProvisioningError('release-unavailable', 'Reading project files', 'No active project release is available.')
+    fd = os.open(release, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        target = parts[-1] if parts else ''
+        if target:
+            info = os.stat(target, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                allowed = ('.txt', '.md', '.json', '.yaml', '.yml', '.js', '.mjs', '.cjs', '.css', '.html', '.xml', '.log')
+                if not target.lower().endswith(allowed) or info.st_size > 131072:
+                    raise SafeProvisioningError('preview-unavailable', 'Reading project files', 'This file cannot be previewed.')
+                file_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    data = os.read(file_fd, 131073)
+                finally:
+                    os.close(file_fd)
+                if len(data) > 131072 or b'\0' in data:
+                    raise SafeProvisioningError('preview-unavailable', 'Reading project files', 'This file cannot be previewed.')
+                try:
+                    content = data.decode('utf-8')
+                except UnicodeDecodeError:
+                    raise SafeProvisioningError('preview-unavailable', 'Reading project files', 'This file is not UTF-8 text.')
+                return {'succeeded': True, 'stage': 'File preview', 'errorCode': None, 'safeMessage': None, 'entries': [], 'content': content, 'truncated': False}
+            next_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        entries = []
+        with os.scandir(fd) as iterator:
+            for item in iterator:
+                if item.name.startswith('.') or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}', item.name):
+                    continue
+                info = item.stat(follow_symlinks=False)
+                if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    continue
+                entries.append({'name': item.name, 'isDirectory': stat.S_ISDIR(info.st_mode), 'size': info.st_size if stat.S_ISREG(info.st_mode) else 0})
+        entries.sort(key=lambda item: (not item['isDirectory'], item['name'].lower()))
+        return {'succeeded': True, 'stage': 'File list', 'errorCode': None, 'safeMessage': None, 'entries': entries[:200], 'content': None, 'truncated': len(entries) > 200}
+    except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
+        raise SafeProvisioningError('path-unavailable', 'Reading project files', 'The requested path is unavailable.')
+    finally:
+        os.close(fd)
+
+def save_project_file(req):
+    if req.get('operation') != 'saveProjectFile':
+        raise SafeProvisioningError('unsupported-operation', 'Saving project file', 'This helper operation is not supported.')
+    path, content, expected = req.get('path'), req.get('content'), req.get('expectedHash')
+    if not isinstance(path, str) or not path or not isinstance(content, str) or '\x00' in content or not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+        raise SafeProvisioningError('invalid-edit', 'Saving project file', 'The file edit request is invalid.')
+    encoded = content.encode('utf-8')
+    if len(encoded) > 131072:
+        raise SafeProvisioningError('edit-too-large', 'Saving project file', 'Text files are limited to 128 KiB.')
+    preview = read_project_files({**req, 'operation': 'readProjectFiles'})
+    if preview['content'] is None:
+        raise SafeProvisioningError('preview-unavailable', 'Saving project file', 'Only existing UTF-8 text files can be edited.')
+    key = req['projectKey']
+    lock_path = LOCK_ROOT / ('vps-panel-' + key + '.lock')
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.fstat(lock_fd).st_uid != 0:
+            raise SafeProvisioningError('unsafe-lock', 'Saving project file', 'The project lock is not trusted.')
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        app_dir, _ = artifact_runtime(key, req.get('componentId'))
+        current = app_dir / 'current'
+        release = current.resolve()
+        if not current.is_symlink() or not re.fullmatch(r'[a-f0-9]{40}', release.name) or release.parent != app_dir / 'releases':
+            raise SafeProvisioningError('release-unavailable', 'Saving project file', 'The active release changed. Reload the file and try again.')
+        parts = path.split('/')
+        directory_fd = os.open(release, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory_fd)
+                os.close(directory_fd)
+                directory_fd = next_fd
+            file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd)
+            try:
+                info = os.fstat(file_fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 131072:
+                    raise SafeProvisioningError('preview-unavailable', 'Saving project file', 'This file cannot be edited.')
+                original = os.read(file_fd, 131073)
+            finally:
+                os.close(file_fd)
+            if hashlib.sha256(original).hexdigest() != expected:
+                raise SafeProvisioningError('file-changed', 'Saving project file', 'The file changed after you opened it. Reload before saving.')
+            backup_dir = ROOT / 'file-backups' / key
+            if backup_dir.is_symlink():
+                raise SafeProvisioningError('unsafe-backup', 'Saving project file', 'The backup directory is unsafe.')
+            backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.chmod(backup_dir, 0o700)
+            if backup_dir.stat().st_uid != 0 or len(list(backup_dir.iterdir())) >= 100:
+                raise SafeProvisioningError('backup-unavailable', 'Saving project file', 'The project file backup limit has been reached.')
+            backup_id = uuid.uuid4().hex
+            backup_fd = os.open(backup_dir / backup_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.write(backup_fd, original)
+                os.fsync(backup_fd)
+            finally:
+                os.close(backup_fd)
+            temp_name = '.vps-panel-edit-' + uuid.uuid4().hex + '.tmp'
+            temp_fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
+            try:
+                os.write(temp_fd, encoded)
+                os.fchmod(temp_fd, stat.S_IMODE(info.st_mode))
+                os.fchown(temp_fd, info.st_uid, info.st_gid)
+                os.fsync(temp_fd)
+            finally:
+                os.close(temp_fd)
+            try:
+                os.replace(temp_name, parts[-1], src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                os.fsync(directory_fd)
+            finally:
+                try: os.unlink(temp_name, dir_fd=directory_fd)
+                except FileNotFoundError: pass
+            return {'succeeded': True, 'stage': 'File saved', 'errorCode': None, 'safeMessage': 'The file was saved in the active release.', 'backupId': backup_id}
+        finally:
+            os.close(directory_fd)
+    except (FileNotFoundError, NotADirectoryError, PermissionError, OSError):
+        raise SafeProvisioningError('path-unavailable', 'Saving project file', 'The requested file is unavailable.')
+    finally:
+        os.close(lock_fd)
+
+def database_inventory(req):
+    if req.get('operation') != 'databaseInventory':
+        raise SafeProvisioningError('unsupported-operation', 'Reading databases', 'This helper operation is not supported.')
+    admin_password = req.get('mssqlAdminPassword')
+    if admin_password is not None and (not isinstance(admin_password, str) or len(admin_password) > 128 or '\x00' in admin_password):
+        raise SafeProvisioningError('invalid-credential', 'Reading databases', 'The database credential is invalid.')
+    engines = []
+    definitions = (
+        ('MSSQL', Path('/opt/mssql/bin/sqlservr'), 'mssql-server'),
+        ('PostgreSQL', Path('/usr/bin/psql'), 'postgresql'),
+        ('MySQL', Path('/usr/bin/mysql'), 'mysql'),
+    )
+    for engine, binary, service in definitions:
+        installed = binary.is_file()
+        running = installed and subprocess.run(['/bin/systemctl', 'is-active', '--quiet', service], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        names, message = [], None
+        if running:
+            try:
+                if engine == 'PostgreSQL':
+                    query = 'SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname LIMIT 200'
+                    result = subprocess.run(['/usr/sbin/runuser', '-u', 'postgres', '--', '/usr/bin/psql', '-At', '-d', 'postgres', '-c', query], capture_output=True, text=True, timeout=15)
+                elif engine == 'MySQL':
+                    query = 'SELECT schema_name FROM information_schema.schemata ORDER BY schema_name LIMIT 200'
+                    result = subprocess.run(['/usr/bin/mysql', '--batch', '--skip-column-names', '--protocol=socket', '-e', query], capture_output=True, text=True, timeout=15)
+                else:
+                    secret_file = Path('/etc/vps-panel-db/mssql-admin-password')
+                    if not secret_file.is_file(): secret_file = Path('/etc/vps-panel-wsl/sql-admin-password')
+                    password = admin_password or (secret_file.read_text().strip() if secret_file.is_file() else None)
+                    username = 'sa'
+                    if not password:
+                        panel_env = Path('/etc/vps-deployment-panel/panel.env')
+                        if panel_env.is_file():
+                            connection_line = next((line for line in panel_env.read_text().splitlines() if line.startswith('ConnectionStrings__DefaultConnection=')), '')
+                            parts = dict(part.split('=', 1) for part in connection_line.split('=', 1)[-1].strip().strip('"').split(';') if '=' in part)
+                            username = next((value for key, value in parts.items() if key.lower() in ('user id', 'uid', 'user')), 'sa')
+                            password = next((value for key, value in parts.items() if key.lower() in ('password', 'pwd')), None)
+                    if not password:
+                        raise ValueError('MSSQL credentials are needed to list existing databases.')
+                    sqlcmd = '/opt/mssql-tools18/bin/sqlcmd'
+                    if not Path(sqlcmd).is_file():
+                        raise ValueError('Install mssql-tools18 to inspect MSSQL databases.')
+                    query = 'SET NOCOUNT ON; SELECT TOP (200) name FROM sys.databases WHERE database_id > 4 ORDER BY name'
+                    result = subprocess.run([sqlcmd, '-S', '127.0.0.1', '-U', username, '-C', '-b', '-h', '-1', '-W', '-Q', query],
+                        env={**os.environ, 'SQLCMDPASSWORD': password}, capture_output=True, text=True, timeout=15)
+                if result.returncode != 0:
+                    raise ValueError('Local database authentication or query failed.')
+                names = [name.strip() for name in result.stdout.splitlines() if name.strip() and len(name.strip()) <= 128][:200]
+            except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+                message = str(exc) if isinstance(exc, ValueError) else 'The local database could not be inspected.'
+        elif installed:
+            message = 'The database service is installed but not running.'
+        else:
+            message = 'The database engine is not installed.'
+        unit = 'vps-panel-db-' + engine.lower() + '.service'
+        state = subprocess.run(['/bin/systemctl', 'show', unit, '--property=ActiveState', '--value'], capture_output=True, text=True, timeout=5).stdout.strip()
+        engines.append({'engine': engine, 'installed': installed, 'running': running, 'databases': names, 'safeMessage': message,
+            'setupState': 'Installing' if state == 'active' and not installed else 'Failed' if state == 'failed' else None})
+    return {'succeeded': True, 'stage': 'Database inventory', 'errorCode': None, 'safeMessage': None, 'engines': engines}
+
+def database_setup(req):
+    if req.get('operation') != 'databaseSetup' or req.get('engine') not in ('MSSQL', 'PostgreSQL', 'MySQL'):
+        raise SafeProvisioningError('invalid-engine', 'Setting up database', 'Choose MSSQL, PostgreSQL or MySQL.')
+    engine = req['engine']
+    if engine == 'MSSQL' and req.get('acceptEula') is not True:
+        raise SafeProvisioningError('license-required', 'Setting up database', 'Accept the Microsoft SQL Server license terms before setup.')
+    os_release = Path('/etc/os-release').read_text(encoding='utf-8')
+    if 'ID=ubuntu' not in os_release or (engine == 'MSSQL' and 'VERSION_ID="24.04"' not in os_release):
+        raise SafeProvisioningError('unsupported-os', 'Setting up database', 'Automatic database setup currently requires Ubuntu; MSSQL requires Ubuntu 24.04.')
+    binary = {'MSSQL': Path('/opt/mssql/bin/sqlservr'), 'PostgreSQL': Path('/usr/bin/psql'), 'MySQL': Path('/usr/bin/mysql')}[engine]
+    if binary.is_file():
+        return {'succeeded': True, 'stage': 'Already installed', 'errorCode': None, 'safeMessage': 'This database engine is already installed. Existing databases were preserved.'}
+    unit = 'vps-panel-db-' + engine.lower() + '.service'
+    active = subprocess.run(['/bin/systemctl', 'is-active', '--quiet', unit], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if active:
+        return {'succeeded': True, 'stage': 'Setup running', 'errorCode': None, 'safeMessage': 'Database installation is already running. Refresh the page for status.'}
+    subprocess.run(['/bin/systemctl', 'reset-failed', unit], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = subprocess.run(['/usr/bin/systemd-run', '--unit=' + unit[:-8], '--collect', '--property=RuntimeMaxSec=1800',
+        '/usr/local/sbin/vps-panel-helper', '--install-database-engine', engine], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    if result.returncode != 0:
+        raise SafeProvisioningError('setup-start-failed', 'Setting up database', 'The database setup worker could not start. Check systemd on the VPS.')
+    return {'succeeded': True, 'stage': 'Setup started', 'errorCode': None, 'safeMessage': 'Database installation started. Refresh this page for status.'}
+
+def install_database_engine(engine):
+    ensure_root()
+    if engine not in ('MSSQL', 'PostgreSQL', 'MySQL'):
+        raise SystemExit(2)
+    environment = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'}
+    def install_command(command, env=environment):
+        result = subprocess.run(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1500)
+        if result.returncode != 0:
+            raise RuntimeError('Database package setup failed; check the systemd unit journal.')
+    if engine == 'MSSQL':
+        key = urllib.request.urlopen('https://packages.microsoft.com/keys/microsoft.asc', timeout=30).read(65536)
+        key_path = Path('/tmp/vps-panel-microsoft.asc')
+        key_path.write_bytes(key)
+        install_command(['/usr/bin/gpg', '--batch', '--yes', '--dearmor', '-o', '/usr/share/keyrings/microsoft-prod.gpg', str(key_path)])
+        repository = urllib.request.urlopen('https://packages.microsoft.com/config/ubuntu/24.04/mssql-server-2025.list', timeout=30).read(65536)
+        Path('/etc/apt/sources.list.d/mssql-server-2025.list').write_bytes(repository)
+        tools_repository = urllib.request.urlopen('https://packages.microsoft.com/config/ubuntu/24.04/prod.list', timeout=30).read(65536)
+        Path('/etc/apt/sources.list.d/mssql-release.list').write_bytes(tools_repository)
+    install_command(['/usr/bin/apt-get', 'update', '-qq'])
+    packages = {'MSSQL': ['mssql-server', 'mssql-tools18'], 'PostgreSQL': ['postgresql'], 'MySQL': ['mysql-server']}[engine]
+    install_command(['/usr/bin/apt-get', 'install', '-y', *packages], {**environment, 'ACCEPT_EULA': 'Y'} if engine == 'MSSQL' else environment)
+    if engine == 'MSSQL':
+        secret_dir = Path('/etc/vps-panel-db')
+        secret_dir.mkdir(mode=0o700, exist_ok=True)
+        secret_path = secret_dir / 'mssql-admin-password'
+        if secret_path.exists():
+            raise RuntimeError('An MSSQL administrator password file already exists; refusing to replace it.')
+        password = 'Sa!9' + secrets.token_hex(20)
+        descriptor = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try: os.write(descriptor, (password + '\n').encode())
+        finally: os.close(descriptor)
+        install_command(['/opt/mssql/bin/mssql-conf', '-n', 'setup'], {**environment, 'ACCEPT_EULA': 'Y', 'MSSQL_PID': 'Developer', 'MSSQL_SA_PASSWORD': password})
+        install_command(['/opt/mssql/bin/mssql-conf', 'set', 'network.ipaddress', '127.0.0.1'])
+        install_command(['/opt/mssql/bin/mssql-conf', 'set', 'memory.memorylimitmb', '2048'])
+    service = {'MSSQL': 'mssql-server', 'PostgreSQL': 'postgresql', 'MySQL': 'mysql'}[engine]
+    install_command(['/bin/systemctl', 'enable', '--now', service])
+
+def create_project_database(req):
+    if req.get('operation') != 'createProjectDatabase' or req.get('engine') not in ('MSSQL', 'PostgreSQL', 'MySQL'):
+        raise SafeProvisioningError('invalid-engine', 'Creating project database', 'Choose a supported database engine.')
+    key, project_id = req.get('projectKey'), req.get('projectId')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key) or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id):
+        raise SafeProvisioningError('invalid-project', 'Creating project database', 'The project identity is invalid.')
+    engine = req['engine']
+    inventory = database_inventory({'operation': 'databaseInventory', 'mssqlAdminPassword': req.get('mssqlAdminPassword')})
+    state = next(item for item in inventory['engines'] if item['engine'] == engine)
+    if not state['running']:
+        raise SafeProvisioningError('engine-unavailable', 'Creating project database', 'Install and start the database engine first.')
+    name = req.get('databaseName')
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{2,59}', name) or name.lower().startswith('pg_') or name.lower() in ('postgres', 'mysql', 'master', 'model', 'msdb', 'tempdb', 'information_schema'):
+        raise SafeProvisioningError('invalid-database', 'Creating project database', 'Enter a valid database name.')
+    if engine == 'PostgreSQL':
+        name = name.lower()  # Unquoted PostgreSQL identifiers are stored in lowercase.
+    username = 'vp_' + key.replace('-', '_')[:15] + '_' + project_id.replace('-', '')[:8] + '_app'
+    password = req.get('databasePassword')
+    if not isinstance(password, str) or not re.fullmatch(r'Db!9[a-f0-9]{40}', password):
+        raise SafeProvisioningError('invalid-credential', 'Creating project database', 'The generated database credential is invalid.')
+    if engine == 'PostgreSQL':
+        sql = f"CREATE ROLE {username} LOGIN PASSWORD '{password}' NOSUPERUSER NOCREATEDB NOCREATEROLE;\nCREATE DATABASE {name} OWNER {username};\n"
+        command = ['/usr/sbin/runuser', '-u', 'postgres', '--', '/usr/bin/psql', '-v', 'ON_ERROR_STOP=1', '-d', 'postgres', '-f', '-']
+        environment = os.environ.copy()
+    elif engine == 'MySQL':
+        sql = f"CREATE DATABASE `{name}`;\nCREATE USER '{username}'@'localhost' IDENTIFIED BY '{password}';\nGRANT ALL PRIVILEGES ON `{name}`.* TO '{username}'@'localhost';\n"
+        command = ['/usr/bin/mysql', '--protocol=socket', '--batch']
+        environment = os.environ.copy()
+    else:
+        secret_file = Path('/etc/vps-panel-db/mssql-admin-password')
+        if not secret_file.is_file(): secret_file = Path('/etc/vps-panel-wsl/sql-admin-password')
+        admin_password = req.get('mssqlAdminPassword') or (secret_file.read_text().strip() if secret_file.is_file() else None)
+        if not admin_password:
+            raise SafeProvisioningError('credential-required', 'Creating project database', 'Enter the local MSSQL administrator password.')
+        sql = f"CREATE DATABASE [{name}];\nGO\nCREATE LOGIN [{username}] WITH PASSWORD = '{password}';\nGO\nUSE [{name}];\nCREATE USER [{username}] FOR LOGIN [{username}];\nALTER ROLE db_owner ADD MEMBER [{username}];\nGO\n"
+        command = ['/opt/mssql-tools18/bin/sqlcmd', '-S', '127.0.0.1', '-U', 'sa', '-C', '-b']
+        environment = {**os.environ, 'SQLCMDPASSWORD': admin_password}
+    try:
+        result = subprocess.run(command, input=sql, text=True, env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SafeProvisioningError('database-unavailable', 'Creating project database', 'The local database server did not complete the request.')
+    if result.returncode != 0:
+        raise SafeProvisioningError('database-create-failed', 'Creating project database', 'The database could not be created. It may already exist or require operator cleanup.')
+    return {'succeeded': True, 'stage': 'Database created', 'errorCode': None, 'safeMessage': 'Project database and limited application user created.',
+        'databaseName': name, 'username': username, 'password': password}
+
+def configure_database_access(req):
+    if req.get('operation') != 'configureDatabaseAccess' or req.get('engine') not in ('MSSQL', 'PostgreSQL', 'MySQL'):
+        raise SafeProvisioningError('invalid-engine', 'Configuring database access', 'Choose a supported database engine.')
+    key, project_id = req.get('projectKey'), req.get('projectId')
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key) or not isinstance(project_id, str) or not re.fullmatch(r'[a-f0-9-]{36}', project_id):
+        raise SafeProvisioningError('invalid-project', 'Configuring database access', 'The project identity is invalid.')
+    name = req.get('databaseName')
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{2,59}', name) or name.lower().startswith('pg_') or name.lower() in ('postgres', 'mysql', 'master', 'model', 'msdb', 'tempdb', 'information_schema'):
+        raise SafeProvisioningError('invalid-database', 'Configuring database access', 'The database name is invalid.')
+    username = 'vp_' + key.replace('-', '_')[:15] + '_' + project_id.replace('-', '')[:8] + '_app'
+    if req.get('username') != username:
+        raise SafeProvisioningError('invalid-database', 'Configuring database access', 'Only this project database can be changed.')
+    password = req.get('databasePassword')
+    if not isinstance(password, str) or not re.fullmatch(r'Db!9[a-f0-9]{40}', password):
+        raise SafeProvisioningError('invalid-credential', 'Configuring database access', 'The managed database credential is invalid.')
+    inventory = database_inventory({'operation': 'databaseInventory'})
+    engine_state = next(item for item in inventory['engines'] if item['engine'] == req['engine'])
+    if req['engine'] == 'PostgreSQL' and name not in engine_state['databases']:
+        matches = [existing for existing in engine_state['databases'] if existing.lower() == name.lower()]
+        if len(matches) == 1:
+            name = matches[0]
+    if not engine_state['running'] or name not in engine_state['databases']:
+        raise SafeProvisioningError('database-unavailable', 'Configuring database access', 'The managed database is not available on this VPS.')
+    mode = req.get('accessMode')
+    if mode not in ('LocalOnly', 'FixedIp', 'Anywhere'):
+        raise SafeProvisioningError('invalid-access-mode', 'Configuring database access', 'Choose local only, fixed IP, or anywhere.')
+    allowed_ip = req.get('allowedIp') if mode == 'FixedIp' else None
+    if mode == 'FixedIp':
+        try:
+            allowed_ip = str(ipaddress.ip_address(allowed_ip))
+        except (ValueError, TypeError):
+            raise SafeProvisioningError('invalid-ip', 'Configuring database access', 'Enter a valid public IP address.')
+        if not ipaddress.ip_address(allowed_ip).is_global:
+            raise SafeProvisioningError('invalid-ip', 'Configuring database access', 'Enter a public IP address.')
+    policy_dir = Path('/etc/vps-panel-db')
+    policy_dir.mkdir(mode=0o700, exist_ok=True)
+    policy_file = policy_dir / 'access-policies.json'
+    lock_fd = os.open('/run/lock/vps-panel-db-access.lock', os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        policies = json.loads(policy_file.read_text()) if policy_file.is_file() else {}
+        if not isinstance(policies, dict):
+            raise SafeProvisioningError('policy-invalid', 'Configuring database access', 'The server database policy needs operator review.')
+        policy_key = req['engine'] + ':' + name
+        old_policy = policies.get(policy_key)
+        new_policy = {'engine': req['engine'], 'database': name, 'username': username, 'mode': mode, 'ip': allowed_ip}
+        updated = {**policies, policy_key: new_policy}
+        if req['engine'] == 'PostgreSQL':
+            configure_postgresql_access(updated)
+        elif req['engine'] == 'MySQL':
+            configure_mysql_access(username, name, password, old_policy, new_policy, updated)
+        reconcile_database_firewall(policies, updated)
+        atomic_write(policy_file, json.dumps(updated, sort_keys=True, separators=(',', ':')) + '\n', 0o600)
+    finally:
+        os.close(lock_fd)
+    return {'succeeded': True, 'stage': 'Database access configured', 'errorCode': None,
+        'safeMessage': 'Database remote access policy updated. Local connections remain available.'}
+
+def configure_postgresql_access(policies):
+    paths = sorted(Path('/etc/postgresql').glob('*/main/pg_hba.conf'))
+    if len(paths) != 1:
+        raise SafeProvisioningError('postgres-config-unavailable', 'Configuring database access', 'A single local PostgreSQL cluster is required for managed remote access.')
+    path = paths[0]
+    original = path.read_text()
+    begin, end = '# BEGIN VPS PANEL MANAGED DATABASE ACCESS', '# END VPS PANEL MANAGED DATABASE ACCESS'
+    if original.count(begin) != original.count(end) or original.count(begin) > 1:
+        raise SafeProvisioningError('postgres-config-invalid', 'Configuring database access', 'PostgreSQL access configuration needs operator review.')
+    if begin in original:
+        before, remainder = original.split(begin, 1)
+        _, after = remainder.split(end, 1)
+        original_base = before + after.lstrip('\n')
+    else:
+        original_base = original
+    lines = [begin]
+    for policy in sorted(policies.values(), key=lambda item: item['database']):
+        if policy['engine'] != 'PostgreSQL' or policy['mode'] == 'LocalOnly':
+            continue
+        address = policy['ip'] + ('/32' if ':' not in policy['ip'] else '/128') if policy['mode'] == 'FixedIp' else '0.0.0.0/0'
+        lines.append(f"hostssl {policy['database']} {policy['username']} {address} scram-sha-256")
+        if policy['mode'] == 'Anywhere':
+            lines.append(f"hostssl {policy['database']} {policy['username']} ::/0 scram-sha-256")
+    lines.append(end)
+    changed = '\n'.join(lines) + '\n' + original_base.lstrip('\n')
+    info = path.stat()
+    backup = path.with_name(path.name + '.vps-panel-backup')
+    if not backup.exists():
+        shutil.copy2(path, backup)
+    atomic_write(path, changed, stat.S_IMODE(info.st_mode))
+    os.chown(path, info.st_uid, info.st_gid)
+    reload_result = subprocess.run(['/usr/sbin/runuser', '-u', 'postgres', '--', '/usr/bin/psql', '-At', '-d', 'postgres', '-c', 'SELECT pg_reload_conf()'], capture_output=True, text=True, timeout=15)
+    if reload_result.returncode != 0 or 't' not in reload_result.stdout:
+        atomic_write(path, original, stat.S_IMODE(info.st_mode))
+        os.chown(path, info.st_uid, info.st_gid)
+        raise SafeProvisioningError('postgres-reload-failed', 'Configuring database access', 'PostgreSQL rejected the access update; its previous configuration was restored.')
+
+def configure_mysql_access(username, name, password, old_policy, new_policy, policies):
+    statements = []
+    if isinstance(old_policy, dict) and old_policy.get('mode') != 'LocalOnly':
+        old_host = old_policy.get('ip') if old_policy.get('mode') == 'FixedIp' else '%'
+        if old_host and (old_host == '%' or re.fullmatch(r'[0-9a-fA-F:.]+', old_host)):
+            statements.append(f"DROP USER IF EXISTS '{username}'@'{old_host}';")
+    if new_policy['mode'] != 'LocalOnly':
+        host = new_policy['ip'] if new_policy['mode'] == 'FixedIp' else '%'
+        statements += [f"CREATE USER IF NOT EXISTS '{username}'@'{host}' IDENTIFIED BY '{password}';",
+            f"ALTER USER '{username}'@'{host}' IDENTIFIED BY '{password}';",
+            f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{username}'@'{host}';"]
+    if statements:
+        result = subprocess.run(['/usr/bin/mysql', '--protocol=socket', '--batch'], input='\n'.join(statements) + '\n', text=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        if result.returncode != 0:
+            raise SafeProvisioningError('mysql-access-failed', 'Configuring database access', "MySQL could not update this project's remote user.")
+    config = Path('/etc/mysql/mysql.conf.d/mysqld.cnf')
+    content = config.read_text()
+    desired = '0.0.0.0' if any(item['engine'] == 'MySQL' and item['mode'] != 'LocalOnly' for item in policies.values()) else '127.0.0.1'
+    current = '127.0.0.1' if desired == '0.0.0.0' else '0.0.0.0'
+    if re.search(r'^\s*bind-address\s*=\s*' + re.escape(current) + r'\s*$', content, re.MULTILINE):
+        updated = re.sub(r'^(\s*bind-address\s*=\s*)' + re.escape(current) + r'\s*$', lambda match: match.group(1) + desired, content, count=1, flags=re.MULTILINE)
+        backup = config.with_name(config.name + '.vps-panel-backup')
+        if not backup.exists(): shutil.copy2(config, backup)
+        atomic_write(config, updated, 0o644)
+        result = subprocess.run(['/bin/systemctl', 'restart', 'mysql'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        if result.returncode != 0:
+            atomic_write(config, content, 0o644)
+            subprocess.run(['/bin/systemctl', 'restart', 'mysql'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            raise SafeProvisioningError('mysql-restart-failed', 'Configuring database access', 'MySQL could not enable remote listening; its previous configuration was restored.')
+
+def reconcile_database_firewall(previous, updated):
+    ports = {'MSSQL': '1433', 'PostgreSQL': '5432', 'MySQL': '3306'}
+    def rules(policies):
+        return {(item['engine'], item['mode'], item.get('ip')) for item in policies.values() if item['mode'] != 'LocalOnly'}
+    old_rules, new_rules = rules(previous), rules(updated)
+    for engine, mode, address in sorted(new_rules - old_rules):
+        command = ['/usr/sbin/ufw', 'allow', ports[engine] + '/tcp'] if mode == 'Anywhere' else ['/usr/sbin/ufw', 'allow', 'from', address, 'to', 'any', 'port', ports[engine], 'proto', 'tcp']
+        if subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode != 0:
+            raise SafeProvisioningError('firewall-update-failed', 'Configuring database access', 'The database firewall rule could not be added.')
+    for engine, mode, address in sorted(old_rules - new_rules):
+        command = ['/usr/sbin/ufw', '--force', 'delete', 'allow', ports[engine] + '/tcp'] if mode == 'Anywhere' else ['/usr/sbin/ufw', '--force', 'delete', 'allow', 'from', address, 'to', 'any', 'port', ports[engine], 'proto', 'tcp']
+        if subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode != 0:
+            raise SafeProvisioningError('firewall-update-failed', 'Configuring database access', 'The previous database firewall rule could not be removed.')
+
+def trusted_compose_path(path, *, directory=False):
+    if not path.is_absolute() or path.resolve() != path:
+        return False
+    for part in (path, *path.parents):
+        if part == path and not (part.is_dir() if directory else part.is_file()):
+            return False
+        info = part.stat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            return False
+    return True
+
+def compose_profile(key):
+    if not isinstance(key, str) or not KEY_RE.fullmatch(key):
+        raise SafeProvisioningError('invalid-compose-profile', 'Validating profile', 'Choose an installed Compose profile.')
+    folder = COMPOSE_PROFILES / key
+    settings = folder / 'settings.json'
+    compose_file = folder / 'compose.yaml'
+    error = SafeProvisioningError('invalid-compose-profile', 'Validating profile',
+                                  'Review the root-owned Compose profile files and settings on the VPS.')
+    try:
+        if not trusted_compose_path(settings) or not trusted_compose_path(compose_file) or settings.stat().st_size > 32768:
+            raise error
+        profile = json.loads(settings.read_text(encoding='utf-8'))
+        if not isinstance(profile, dict) or not isinstance(profile.get('name'), str) or not 1 <= len(profile['name']) <= 80:
+            raise error
+        working_dir = Path(profile['projectDirectory'])
+        if not trusted_compose_path(working_dir, directory=True):
+            raise error
+        project_name = profile['projectName']
+        if not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,62}', project_name):
+            raise error
+        repositories = profile['repositories']
+        if not isinstance(repositories, list) or not 1 <= len(repositories) <= 8:
+            raise error
+        for repo in repositories:
+            checkout = Path(repo['path'])
+            if not trusted_compose_path(checkout / '.git/config') or not re.fullmatch(r'[A-Za-z0-9._/-]{1,100}', repo['branch']):
+                raise error
+        if len({repo['path'] for repo in repositories}) != len(repositories):
+            raise error
+        services = profile['services']
+        migration = profile.get('migrationService')
+        if (not isinstance(services, list) or not 1 <= len(services) <= 16 or
+                any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,62}', service) for service in services) or
+                len(set(services)) != len(services)):
+            raise error
+        if migration is not None and (migration in services or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,62}', migration)
+                                      or not trusted_compose_path(folder / 'backup.sh')):
+            raise error
+        checks = profile['healthChecks']
+        if not isinstance(checks, list) or not 1 <= len(checks) <= 16:
+            raise error
+        for check in checks:
+            if (type(check['port']) is not int or not 1 <= check['port'] <= 65535 or
+                    not re.fullmatch(r'/[A-Za-z0-9_./-]{0,200}', check['path']) or
+                    check.get('jsonStatus') is not None and not isinstance(check['jsonStatus'], str)):
+                raise error
+        env_file = folder / 'build.env'
+        if env_file.exists() or env_file.is_symlink():
+            if not trusted_compose_path(env_file):
+                raise error
+        else:
+            env_file = Path('/dev/null')
+        profile['command'] = ['/usr/bin/docker', '--context', 'default', 'compose',
+                              '--project-directory', str(working_dir), '--project-name', project_name,
+                              '--env-file', str(env_file), '--file', str(compose_file)]
+        return profile
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise error from exc
+
+def write_compose_status(key, status):
+    atomic_write(COMPOSE_STATE / (key + '.json'), json.dumps(status) + '\n', 0o600)
+
+def compose_status(key):
+    path = COMPOSE_STATE / (key + '.json')
+    if not path.exists():
+        return None
+    if not trusted_compose_path(path):
+        raise SafeProvisioningError('invalid-compose-state', 'Reading deployment', 'The Compose deployment status file is untrusted.')
+    status = json.loads(path.read_text(encoding='utf-8'))
+    if status['state'] in ('Queued', 'Running'):
+        result = subprocess.run(['/bin/systemctl', 'show', '--property=ActiveState', '--value', status['unit']],
+                                text=True, capture_output=True, check=False, timeout=5)
+        if result.stdout.strip() in ('inactive', 'failed'):
+            # Another process may have finished and persisted a final status while systemd was queried.
+            status = json.loads(path.read_text(encoding='utf-8'))
+            launching = status['state'] == 'Queued' and (
+                datetime.now(timezone.utc) - datetime.fromisoformat(status['startedAt'])
+            ).total_seconds() < COMPOSE_LAUNCH_TIMEOUT
+            if status['state'] in ('Queued', 'Running') and not launching:
+                status = dict(status, state='Failed', message='The deployment was interrupted. Review its VPS journal before retrying.')
+    return status
+
+def list_compose_profiles():
+    items = []
+    if COMPOSE_PROFILES.exists() and not trusted_compose_path(COMPOSE_PROFILES, directory=True):
+        raise SafeProvisioningError('invalid-compose-profile', 'Reading profiles', 'The Compose profiles directory is untrusted.')
+    for folder in sorted(COMPOSE_PROFILES.glob('*')):
+        if not KEY_RE.fullmatch(folder.name) or not folder.is_dir():
+            continue
+        try:
+            profile = compose_profile(folder.name)
+            items.append(dict(key=folder.name, name=profile['name'], services=profile['services'],
+                              status=compose_status(folder.name)))
+        except SafeProvisioningError as exc:
+            items.append(dict(key=folder.name, name=folder.name, services=[], error=exc.message))
+    return {'succeeded': True, 'profiles': items}
+
+def start_compose_deployment(req):
+    key = req.get('key')
+    compose_profile(key)
+    state_parent = COMPOSE_STATE.parent
+    state_parent.mkdir(mode=0o755, exist_ok=True)
+    if not trusted_compose_path(state_parent, directory=True):
+        raise SafeProvisioningError('invalid-compose-state', 'Starting deployment', 'The Compose deployment state directory is untrusted.')
+    COMPOSE_STATE.mkdir(mode=0o700, exist_ok=True)
+    if not trusted_compose_path(COMPOSE_STATE, directory=True):
+        raise SafeProvisioningError('invalid-compose-state', 'Starting deployment', 'The Compose deployment state directory is untrusted.')
+    current = compose_status(key)
+    if current and current['state'] in ('Queued', 'Running'):
+        raise SafeProvisioningError('compose-running', 'Starting deployment', 'A deployment for this profile is already running.')
+    run_id = uuid.uuid4().hex
+    return launch_compose_worker(key, run_id, '--deploy-compose')
+
+def launch_compose_worker(key, run_id, mode):
+    unit = f'vps-panel-compose-{key}-{run_id}.service'
+    status = dict(runId=run_id, unit=unit, state='Queued', stage='Queued for deployment',
+                  startedAt=datetime.now(timezone.utc).isoformat())
+    write_compose_status(key, status)
+    try:
+        subprocess.run(['/usr/bin/systemd-run', '--quiet', '--collect', '--unit=' + unit,
+                        '--property=Type=exec', '--property=RuntimeMaxSec=45min',
+                        str(Path(__file__).resolve()), mode, key, run_id], check=True, timeout=COMPOSE_LAUNCH_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        # The service may have started even if the launcher timed out. Leave its state available for reconciliation.
+        raise SafeProvisioningError('compose-start-failed', 'Starting deployment',
+                                   'Check the deployment status and VPS journal before retrying.') from exc
+    return {'succeeded': True, 'stage': status['stage'], 'safeMessage': 'Compose deployment queued.'}
+
+def update_compose_checkouts(repositories):
+    commands = []
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', GIT_SSH_COMMAND='ssh -oBatchMode=yes -oStrictHostKeyChecking=yes')
+    for repo in repositories:
+        branch = repo['branch']
+        git = ['/usr/bin/git', '-C', repo['path'], '-c', 'core.hooksPath=/dev/null']
+        def git_read(*args):
+            return subprocess.check_output(git + list(args), text=True, env=env, timeout=30).strip()
+        git_read('check-ref-format', 'refs/heads/' + branch)
+        if git_read('symbolic-ref', '--quiet', 'HEAD') != 'refs/heads/' + branch or git_read('status', '--porcelain', '--untracked-files=normal'):
+            raise SafeProvisioningError('compose-checkout-changed', 'Fetching repositories',
+                                       'A checkout is on a different branch or has local changes. Review the VPS checkout.')
+        subprocess.run(git + ['fetch', '--no-tags', 'origin', 'refs/heads/' + branch], env=env, check=True, timeout=120)
+        target = git_read('rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+        subprocess.run(git + ['merge-base', '--is-ancestor', 'HEAD', target], env=env, check=True, timeout=30)
+        commands.append(git + ['merge', '--ff-only', target])
+    for command in commands:
+        subprocess.run(command, env=env, check=True, timeout=120)
+
+def compose_check_ready(check):
+    connection = http.client.HTTPConnection('127.0.0.1', check['port'], timeout=3)
+    try:
+        connection.request('GET', check['path'])
+        response = connection.getresponse()
+        if response.status != 200:
+            return False
+        if check.get('jsonStatus') is None:
+            return True
+        body = json.loads(response.read(65536))
+        return isinstance(body, dict) and body.get('status') == check['jsonStatus']
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        connection.close()
+
+def compose_worker_unit(key, run_id):
+    if not KEY_RE.fullmatch(key) or not re.fullmatch(r'[a-f0-9]{32}', run_id):
+        return False
+    unit = f'vps-panel-compose-{key}-{run_id}.service'
+    return any(line.endswith('/' + unit) for line in Path('/proc/self/cgroup').read_text().splitlines())
+
+def compose_environment(values, replacements):
+    if not isinstance(values, dict) or len(values) > 100:
+        raise ValueError('Invalid environment')
+    result = {}
+    for name, value in values.items():
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}', name) or not isinstance(value, str) or len(value) > 8192 or any(c in value for c in '\x00\r\n'):
+            raise ValueError('Invalid environment variable')
+        value = re.sub(r'\{\{([a-z_]+)\}\}', lambda match: replacements[match[1]], value)
+        result[name] = value.replace('$', '$$')
+    return result
+
+def compose_container_arguments(source, destination):
+    for field in ('command', 'entrypoint'):
+        args = source.get(field)
+        if args is None:
+            continue
+        if not isinstance(args, list) or not 1 <= len(args) <= 32 or any(not isinstance(arg, str) or len(arg) > 512 or any(ord(c) < 32 for c in arg) for arg in args):
+            raise ValueError('Invalid container arguments')
+        destination[field] = [arg.replace('$', '$$') for arg in args]
+
+def managed_compose_document(profile, artifacts):
+    key = 'compose-' + uuid.UUID(profile['id']).hex
+    database = profile.get('database')
+    scheme = 'https' if profile['https'] is True else 'http'
+    shared = {'api_url': scheme + '://' + profile['api']['domain']}
+    app = dict(shared, signing_key=profile['signingKey'], master_key=profile['masterKey'])
+    migration = app.copy()
+    services, volumes, checks = {}, {}, []
+    if database:
+        db = database['name']
+        if not re.fullmatch(r'[a-z][a-z0-9_]{0,29}', db) or db.startswith('pg_') or db in ('postgres', 'template0', 'template1'):
+            raise ValueError('Invalid database name')
+        if not all(re.fullmatch(r'[a-f0-9]{48}', database[field]) for field in ('adminPassword', 'appPassword', 'deployPassword')):
+            raise ValueError('Invalid database credentials')
+        connection = {'db_host': 'db', 'db_name': db}
+        app.update(connection, db_user=db + '_app', db_password=database['appPassword'])
+        migration.update(connection, db_user=db + '_deploy', db_password=database['deployPassword'])
+        volumes['database'] = {}
+        services['db'] = {
+            'image': 'postgres:18', 'restart': 'unless-stopped', 'volumes': ['database:/var/lib/postgresql'],
+            'environment': {'POSTGRES_PASSWORD': database['adminPassword'], 'POSTGRES_DB': db},
+        }
+    for service, replacements in (('api', app), ('web', shared)):
+        item = profile[service]
+        if (not DOMAIN_RE.fullmatch(item['domain']) or type(item['hostPort']) is not int or not 1024 <= item['hostPort'] <= 65535
+                or type(item['containerPort']) is not int or not 1 <= item['containerPort'] <= 65535
+                or not re.fullmatch(r'/[A-Za-z0-9_./-]{0,199}', item['readinessPath'])):
+            raise ValueError('Invalid service routing')
+        sha = artifacts[service]['commitSha']
+        if not SHA_RE.fullmatch(sha):
+            raise ValueError('Invalid build commit')
+        services[service] = {
+            'image': f'vps-panel-{key}-{service}-1:{sha}', 'restart': 'unless-stopped', 'pull_policy': 'never',
+            'ports': [f"127.0.0.1:{item['hostPort']}:{item['containerPort']}"],
+            'environment': compose_environment(item['environment'], replacements),
+        }
+        compose_container_arguments(item, services[service])
+        checks.append({'port': item['hostPort'], 'path': item['readinessPath'], 'jsonStatus': item.get('readinessStatus')})
+    if profile['api']['domain'] == profile['web']['domain'] or checks[0]['port'] == checks[1]['port']:
+        raise ValueError('Each service needs its own domain and VPS port')
+    mounts = []
+    for volume, field in (('uploads', 'uploadsPath'), ('logs', 'logsPath')):
+        path = profile.get(field)
+        if path is not None:
+            if not isinstance(path, str) or not re.fullmatch(r'(?:/[A-Za-z0-9_.-]+)+', path) or any(part in ('.', '..') for part in path.split('/')):
+                raise ValueError('Invalid container directory')
+            volumes[volume] = {'name': key + '-' + volume, 'external': True}
+            mounts.append(volume + ':' + path)
+    if mounts:
+        services['api']['volumes'] = mounts
+    owner = profile.get('volumeOwner')
+    if owner is not None and (type(owner) is not int or not 1 <= owner <= 60000):
+        raise ValueError('Invalid volume owner')
+    for service, field, replacements in (('migrate', 'migration', migration), ('setup', 'setup', app)):
+        task = profile.get(field)
+        if task is None:
+            continue
+        settings = {'image': services['api']['image'], 'pull_policy': 'never', 'profiles': ['panel-task'],
+                    'environment': compose_environment(task['environment'], replacements)}
+        if mounts:
+            settings['volumes'] = mounts
+        if service == 'setup':
+            settings['environment'] = services['api']['environment'] | settings['environment']
+        compose_container_arguments(task, settings)
+        if 'command' not in settings and 'entrypoint' not in settings:
+            raise ValueError('A task requires an explicit command or entrypoint')
+        services[service] = settings
+    return {'services': services, 'volumes': volumes}, checks
+
+def stage_managed_compose_image(artifact, destination, expected, max_mib):
+    deployment_id = uuid.UUID(artifact['artifactId']).hex
+    archive = ARTIFACT_ROOT / (deployment_id + '.zip')
+    download_limit = max_mib * ARTIFACT_MIB
+    if ARTIFACT_ROOT.is_symlink() or ARTIFACT_ROOT.stat().st_uid != 0:
+        raise ValueError('Invalid artifact staging directory')
+    fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != int(os.environ.get('SUDO_UID', '-1')) or info.st_size > download_limit:
+            raise ValueError('Invalid image artifact')
+        destination.mkdir(mode=0o700)
+        expanded_limit = max(1024 * ARTIFACT_MIB, 2 * download_limit)
+        extract_deployment_archive(stream, destination, limit=expanded_limit, file_limit=expanded_limit)
+    marker = destination / 'vps-docker-image.env'
+    image = destination / 'vps-docker-image.tar'
+    if not marker.is_file() or marker.stat().st_size > 512 or marker.read_text(encoding='ascii').strip() != 'IMAGE_TAG=' + expected or not image.is_file():
+        raise ValueError('Invalid image marker')
+    with tarfile.open(image, 'r:') as bundle:
+        manifest = bundle.getmember('manifest.json')
+        if not manifest.isfile() or manifest.size > 65536:
+            raise ValueError('Invalid Docker image manifest')
+        with bundle.extractfile(manifest) as content:
+            entries = json.load(content)
+        if not isinstance(entries, list) or len(entries) != 1 or entries[0]['RepoTags'] != [expected]:
+            raise ValueError('Unexpected Docker image tags')
+
+def start_managed_compose(req):
+    try:
+        profile = req['profile']
+        key = 'compose-' + uuid.UUID(profile['id']).hex
+        run_id = uuid.UUID(req['runId']).hex
+        artifacts = {service: req[service] for service in ('api', 'web')}
+        max_mib = req['maxArtifactMiB']
+        sql = req.get('bootstrapSql')
+        if (type(max_mib) is not int or not MIN_ARTIFACT_MIB <= max_mib <= MAX_ARTIFACT_MIB
+                or sql is not None and (not isinstance(sql, str) or len(sql) > 65536)):
+            raise ValueError('Invalid artifact limit')
+        document, checks = managed_compose_document(profile, artifacts)
+        endpoints = [{'domain': profile[service]['domain'], 'port': profile[service]['hostPort']} for service in ('api', 'web')]
+        site, _, _, _ = managed_site(key, profile['id'], allow_create=True)
+        validate_site_names(site, [{'hostName': item['domain']} for item in endpoints])
+        for directory in (COMPOSE_STATE.parent, COMPOSE_STATE, MANAGED_COMPOSE, MANAGED_COMPOSE / key):
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not trusted_compose_path(directory, directory=True):
+                raise ValueError('Untrusted Compose state')
+        current = compose_status(key)
+        if current and current['runId'] == run_id and current['state'] != 'Failed':
+            return {'succeeded': True, 'stage': current['stage']}
+        if current and current['state'] in ('Queued', 'Running'):
+            raise SafeProvisioningError('compose-running', 'Starting deployment', 'This stack is already deploying.')
+        root = MANAGED_COMPOSE / key
+        pending = root / 'pending'
+        with tempfile.TemporaryDirectory(prefix='.incoming-', dir=root) as directory:
+            incoming = Path(directory) / 'release'
+            incoming.mkdir(mode=0o700)
+            for service, artifact in artifacts.items():
+                stage_managed_compose_image(artifact, incoming / service, document['services'][service]['image'], max_mib)
+            atomic_write(incoming / 'compose.json', json.dumps(document), 0o600)
+            if pending.is_dir() and not pending.is_symlink():
+                shutil.rmtree(pending)
+            os.replace(incoming, pending)
+        config = dict(checks=checks, endpoints=endpoints, https=profile['https'] is True, local=req['localOnly'] is True,
+                      database=profile.get('database'), sql=sql, volumeOwner=profile.get('volumeOwner'), id=profile['id'])
+        atomic_write(pending / 'settings.json', json.dumps(config), 0o600)
+        return launch_compose_worker(key, run_id, '--activate-managed-compose')
+    except (ValueError, OSError, KeyError, TypeError, tarfile.TarError) as exc:
+        raise SafeProvisioningError('invalid-managed-compose', 'Preparing Compose', 'Review the stack settings and both build artifacts.') from exc
+
+def managed_compose_command(key, document):
+    return ['/usr/bin/docker', '--context', 'default', 'compose', '--project-name', key,
+            '--env-file', '/dev/null', '--file', str(document)]
+
+def delete_managed_compose(req):
+    stage = 'Deleting Compose stack'
+    try:
+        profile_id = str(uuid.UUID(req['profileId']))
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise SafeProvisioningError('invalid-compose-profile', stage, 'The Compose stack identifier is invalid.') from exc
+    key = 'compose-' + profile_id.replace('-', '')
+    if (COMPOSE_STATE.exists() or COMPOSE_STATE.is_symlink()) and not trusted_compose_path(COMPOSE_STATE, directory=True):
+        raise SafeProvisioningError('invalid-compose-state', stage, 'The Compose deployment state directory is untrusted.')
+    status = compose_status(key)
+    if status and status['state'] in ('Queued', 'Running'):
+        raise SafeProvisioningError('compose-running', stage, 'Wait for the current deployment to finish before deleting this stack.')
+
+    site, enabled, previous, linked = managed_site(key, profile_id, allow_create=True)
+    root = MANAGED_COMPOSE / key
+    document = root / 'pending' / 'compose.json'
+    archive = MANAGED_COMPOSE / '.archive'
+    has_root = root.exists() or root.is_symlink()
+    has_document = document.exists() or document.is_symlink()
+    if has_root:
+        if not trusted_compose_path(root, directory=True):
+            raise SafeProvisioningError('invalid-compose-state', stage, 'The Compose stack directory is untrusted.')
+        archive.mkdir(mode=0o700, exist_ok=True)
+        if not trusted_compose_path(archive, directory=True) or archive.stat().st_mode & 0o077:
+            raise SafeProvisioningError('invalid-compose-archive', stage, 'The Compose archive directory is untrusted.')
+    if has_document:
+        if not trusted_compose_path(document):
+            raise SafeProvisioningError('invalid-compose-state', stage, 'The Compose file is untrusted.')
+        try:
+            run(managed_compose_command(key, document) + ['down', '--remove-orphans'])
+        except (SafeProvisioningError, OSError, subprocess.TimeoutExpired) as exc:
+            raise SafeProvisioningError('compose-down-failed', stage, 'Docker could not remove the stack. Check Docker and try again.') from exc
+    elif previous is not None:
+        raise SafeProvisioningError('missing-compose-file', stage, 'The deployed Compose file is missing. Restore it on the VPS before deleting the stack.')
+
+    if linked:
+        enabled.unlink()
+        try:
+            reload_site()
+        except (SafeProvisioningError, OSError, subprocess.SubprocessError):
+            enabled.symlink_to(site)
+            raise
+    if previous is not None:
+        site.unlink()
+    if has_root:
+        os.replace(root, archive / (key + '-' + uuid.uuid4().hex))
+    (COMPOSE_STATE / (key + '.json')).unlink(missing_ok=True)
+    return {'succeeded': True, 'stage': 'Compose stack deleted', 'errorCode': None, 'safeMessage': None}
+
+def install_compose_plugin():
+    command = ['/usr/bin/docker', 'compose', 'version']
+    if subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
+        return
+    for package in ('docker-compose-plugin', 'docker-compose-v2', 'docker-compose'):
+        result = subprocess.run(['/usr/bin/apt-cache', 'policy', package], capture_output=True, text=True, timeout=15)
+        if not re.search(r'^\s*Candidate: (?!\(none\))\S+', result.stdout, re.MULTILINE):
+            continue
+        subprocess.run(['/usr/bin/apt-get', 'install', '-y', '--no-install-recommends', package],
+                       env=dict(os.environ, DEBIAN_FRONTEND='noninteractive'), check=True, timeout=420)
+        if subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
+            return
+    raise SafeProvisioningError('compose-unavailable', 'Preparing Docker', 'Install the Docker Compose plugin from the VPS package repository.')
+
+def managed_compose_nginx(key, config):
+    endpoints = config['endpoints']
+    components = [dict(technology='Docker', entryPoint='Dockerfile', deploymentDestination='app', port=item['port'], route='/')
+                  for item in endpoints]
+    domains = [dict(hostName=item['domain'], isPrimary=index == 0, sslEnabled=config['https'],
+                    redirectToPrimary=False, redirectHttpToHttps=config['https']) for index, item in enumerate(endpoints)]
+    routes = {item['domain']: [component] for item, component in zip(endpoints, components)}
+    with open('/run/vps-panel-helper.lock', 'a', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return configure_domains(dict(operation='configureDomains', projectId=config['id'], projectKey=key,
+                                      domains=domains, components=components, localOnly=config['local']),
+                                 allow_create=True, host_components=routes)
+
+def managed_compose_database(command, database, sql, marker):
+    subprocess.run(command + ['up', '-d', '--no-deps', 'db'], check=True, timeout=300)
+    for _ in range(45):
+        if subprocess.run(command + ['exec', '-T', 'db', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0:
+            break
+        time.sleep(2)
+    else:
+        raise SafeProvisioningError('postgres-unready', 'Preparing PostgreSQL', 'The PostgreSQL container did not become ready.')
+    if marker.is_file():
+        return
+    def psql(db, script):
+        subprocess.run(command + ['exec', '-T', '--user', 'postgres', 'db', 'psql', '-q', '-v', 'ON_ERROR_STOP=1',
+                                  '-U', 'postgres', '-d', db, '-f', '-'],
+                       input=script, text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=120)
+    if sql:
+        psql('postgres', sql)
+    db = database['name']
+    roles = [(db + '_owner', 'NOLOGIN'), (db + '_system', 'NOLOGIN'), (db + '_app', 'LOGIN'), (db + '_deploy', 'LOGIN')]
+    create = '\n'.join(f"SELECT 'CREATE ROLE {name} {mode}' WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{name}') \\gexec"
+                       for name, mode in roles)
+    psql('postgres', create + f"""
+ALTER ROLE {db}_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{database['appPassword']}';
+ALTER ROLE {db}_deploy WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '{database['deployPassword']}';
+GRANT {db}_owner TO {db}_deploy WITH INHERIT FALSE;
+GRANT {db}_owner TO {db}_deploy WITH SET TRUE;
+ALTER DATABASE {db} OWNER TO {db}_owner;
+""")
+    psql(db, f'SET ROLE {db}_owner;\nCREATE EXTENSION IF NOT EXISTS pg_trgm;\n')
+    atomic_write(marker, db + '\n', 0o600)
+
+def backup_managed_compose(command, root, run_id, database, uploads):
+    if not database and not uploads:
+        return
+    backups = root / 'backups'
+    backups.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.backup-', dir=backups) as directory:
+        backup = Path(directory) / 'snapshot'
+        backup.mkdir(mode=0o700)
+        if database:
+            with (backup / 'postgres.dump').open('wb') as output:
+                subprocess.run(command + ['exec', '-T', '--user', 'postgres', 'db', 'pg_dump', '-Fc',
+                                          '-U', 'postgres', '-d', database['name']], stdout=output, check=True, timeout=360)
+            with (backup / 'postgres.dump').open('rb') as stream:
+                subprocess.run(command + ['exec', '-T', '--user', 'postgres', 'db', 'pg_restore', '--list'],
+                               stdin=stream, stdout=subprocess.DEVNULL, check=True, timeout=120)
+        if uploads:
+            with (backup / 'uploads.tar.gz').open('wb') as output:
+                subprocess.run(['/usr/bin/docker', 'run', '--rm', '--network', 'none',
+                                '--mount', f'type=volume,source={uploads},target=/data,readonly',
+                                'busybox:1.37', 'tar', '-czf', '-', '-C', '/data', '.'], stdout=output, check=True, timeout=360)
+        os.replace(backup, backups / run_id)
+    for old in sorted((path for path in backups.iterdir() if re.fullmatch(r'[a-f0-9]{32}', path.name)),
+                      key=lambda path: path.stat().st_mtime, reverse=True)[14:]:
+        shutil.rmtree(old)
+
+def activate_managed_compose(key, run_id):
+    ensure_root()
+    status = compose_status(key)
+    if not status or status['runId'] != run_id or status['state'] != 'Queued':
+        raise SafeProvisioningError('invalid-compose-run', 'Starting deployment', 'The Compose deployment request is no longer queued.')
+    root = MANAGED_COMPOSE / key
+    pending = root / 'pending'
+    def progress(stage, state='Running', message=None):
+        status.update(stage=stage, state=state, message=message)
+        print(stage, flush=True)
+        write_compose_status(key, status)
+    document = {'services': {}}
+    try:
+        progress('Preparing Docker')
+        install_compose_plugin()
+        config = json.loads((pending / 'settings.json').read_text())
+        document = json.loads((pending / 'compose.json').read_text())
+        command = managed_compose_command(key, pending / 'compose.json')
+        progress('Loading GitHub-built images')
+        for service in ('api', 'web'):
+            image = pending / service / 'vps-docker-image.tar'
+            subprocess.run(['/usr/bin/docker', 'image', 'load', '--input', str(image)], check=True, timeout=900)
+            image.unlink()
+        for volume in ('uploads', 'logs'):
+            if volume not in document['volumes']:
+                continue
+            name = document['volumes'][volume]['name']
+            subprocess.run(['/usr/bin/docker', 'volume', 'create', name], check=True, timeout=30)
+            owner = config.get('volumeOwner')
+            if owner is not None:
+                subprocess.run(['/usr/bin/docker', 'run', '--rm', '--network', 'none',
+                                '--mount', f'type=volume,source={name},target=/data',
+                                'busybox:1.37', 'chown', f'{owner}:{owner}', '/data'], check=True, timeout=120)
+        if config['database']:
+            progress('Preparing PostgreSQL')
+            managed_compose_database(command, config['database'], config['sql'], root / 'database-initialized')
+        progress('Backing up application data')
+        backup_managed_compose(command, root, run_id, config['database'], document['volumes'].get('uploads', {}).get('name'))
+        if 'migrate' in document['services']:
+            progress('Running database migration')
+            subprocess.run(command + ['run', '--rm', '--no-deps', 'migrate'], check=True, timeout=360)
+        progress('Starting API and web')
+        subprocess.run(command + ['up', '-d', '--no-build', '--no-deps', 'api', 'web'], check=True, timeout=180)
+        progress('Verifying readiness')
+        deadline = time.monotonic() + 90
+        while not all(compose_check_ready(check) for check in config['checks']):
+            if time.monotonic() >= deadline:
+                raise SafeProvisioningError('compose-not-ready', 'Verifying readiness', 'The API or web readiness check failed.')
+            time.sleep(3)
+        if 'setup' in document['services'] and not (root / 'setup-completed').is_file():
+            progress('Running first-time application setup')
+            subprocess.run(command + ['run', '--rm', '--no-deps', 'setup'], check=True, timeout=180)
+            atomic_write(root / 'setup-completed', 'done\n', 0o600)
+        progress('Configuring domains and HTTPS')
+        nginx = managed_compose_nginx(key, config)
+        message = 'Both services passed readiness checks.'
+        if any(item['status'] != 'Active' for item in nginx['certificates'] if config['https'] and not config['local']):
+            message += ' HTTPS is pending for one or more domains.'
+        progress('API and web are ready', 'Deployed', message)
+    except (SafeProvisioningError, OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        print(type(exc).__name__, file=sys.stderr, flush=True)
+        message = exc.message if isinstance(exc, SafeProvisioningError) else 'Check the VPS journal for the failed stage.'
+        if 'migrate' in document['services'] and status['stage'] in (
+                'Running database migration', 'Starting API and web', 'Verifying readiness', 'Running first-time application setup', 'Configuring domains and HTTPS'):
+            message += ' Check the database migration state before attempting a rollback.'
+        progress(status['stage'], 'Failed', message)
+        return 1
+    return 0
+
+def deploy_compose(key, run_id):
+    ensure_root()
+    if not KEY_RE.fullmatch(key) or not re.fullmatch(r'[a-f0-9]{32}', run_id):
+        raise SafeProvisioningError('invalid-compose-run', 'Starting deployment', 'The Compose deployment identity is invalid.')
+    path = COMPOSE_STATE / (key + '.json')
+    if not trusted_compose_path(path):
+        raise SafeProvisioningError('invalid-compose-state', 'Starting deployment', 'The Compose deployment status file is untrusted.')
+    status = json.loads(path.read_text(encoding='utf-8'))
+    if status['runId'] != run_id or status['state'] != 'Queued':
+        raise SafeProvisioningError('invalid-compose-run', 'Starting deployment', 'The Compose deployment request is no longer queued.')
+    def progress(stage, state='Running', message=None):
+        status.update(stage=stage, state=state, message=message)
+        print(stage, flush=True)
+        write_compose_status(key, status)
+    try:
+        progress('Checking server configuration')
+        profile = compose_profile(key)
+        command = profile['command']
+        working_dir = profile['projectDirectory']
+        services = profile['services']
+        migration = profile.get('migrationService')
+        progress('Fetching repositories')
+        update_compose_checkouts(profile['repositories'])
+        progress('Building container images')
+        build_services = services + ([migration] if migration else [])
+        subprocess.run(command + ['build', *build_services], cwd=working_dir, check=True, timeout=1200)
+        if migration:
+            progress('Backing up application data')
+            subprocess.run(['/bin/bash', str(COMPOSE_PROFILES / key / 'backup.sh')],
+                           cwd=working_dir, check=True, timeout=360)
+            progress('Running database migration')
+            subprocess.run(command + ['run', '--rm', '--no-deps', migration], cwd=working_dir, check=True, timeout=360)
+        progress('Starting services')
+        subprocess.run(command + ['up', '-d', '--no-build', '--no-deps', *services], cwd=working_dir, check=True, timeout=180)
+        progress('Verifying readiness')
+        deadline = time.monotonic() + 90
+        while True:
+            running = subprocess.check_output(command + ['ps', '--status', 'running', '--services'],
+                                              cwd=working_dir, text=True, timeout=10).splitlines()
+            if set(services).issubset(running) and all(compose_check_ready(check) for check in profile['healthChecks']):
+                break
+            if time.monotonic() >= deadline:
+                raise SafeProvisioningError('compose-not-ready', 'Verifying readiness',
+                                           'One or more services did not pass readiness checks. Review the VPS journal.')
+            time.sleep(3)
+        progress('All services are ready', 'Deployed')
+    except (SafeProvisioningError, OSError, subprocess.SubprocessError) as exc:
+        print(f'{type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+        message = exc.message if isinstance(exc, SafeProvisioningError) else 'Review the VPS journal for the failed stage.'
+        if status['stage'] in ('Running database migration', 'Starting services', 'Verifying readiness'):
+            message += ' Check the database migration state before attempting a rollback.'
+        progress(status['stage'], 'Failed', message)
+        return 1
+    return 0
+
+def main():
+    ensure_root()
+    raw = sys.stdin.buffer.read(1048577)
+    if len(raw) > 1048576:
+        raise SafeProvisioningError('request-too-large', 'Validating request', 'The provisioning request is too large.')
+    req = json.loads(raw.decode('utf-8'))
+    # Compose status files are replaced atomically. Read them without waiting
+    # for an unrelated provisioning operation to finish.
+    if req.get('operation') == 'listComposeProfiles':
+        print(json.dumps(list_compose_profiles(), separators=(',', ':')))
+        return
+    if req.get('operation') == 'managedComposeStatus':
+        status = compose_status('compose-' + uuid.UUID(req['profileId']).hex)
+        print(json.dumps({'succeeded': True, 'status': status}, separators=(',', ':')))
+        return
+    REQUEST_REDACTIONS.extend([req.get('ftpPassword', ''), req.get('ftpUsername', '')])
+    environment = req.get('environmentVariables')
+    if isinstance(environment, dict):
+        REQUEST_REDACTIONS.extend(value for value in environment.values() if isinstance(value, str))
+    if isinstance(req.get('mssqlAdminPassword'), str):
+        REQUEST_REDACTIONS.append(req['mssqlAdminPassword'])
+    if isinstance(req.get('databasePassword'), str):
+        REQUEST_REDACTIONS.append(req['databasePassword'])
+    if req.get('operation') == 'buildServerArtifact':
+        result = build_server_artifact(req)
+        print(json.dumps(result, separators=(',', ':')))
+        return
+    with open('/run/vps-panel-helper.lock', 'a', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if req.get('operation') == 'deleteProject':
+            result = delete_project(req)
+        elif req.get('operation') == 'controlProject':
+            result = control_project(req)
+        elif req.get('operation') == 'readPackages':
+            result = read_packages(req)
+        elif req.get('operation') == 'configureDomains':
+            result = configure_domains(req)
+        elif req.get('operation') == 'readDomainCertificates':
+            result = read_domain_certificates(req)
+        elif req.get('operation') == 'reconfigureProject':
+            result = reconfigure_project(req)
+        elif req.get('operation') == 'deployArtifact':
+            result = deploy_artifact(req)
+        elif req.get('operation') == 'rollbackProject':
+            result = rollback_project(req)
+        elif req.get('operation') == 'projectDiskUsage':
+            result = project_disk_usage(req)
+        elif req.get('operation') == 'readProjectFiles':
+            result = read_project_files(req)
+        elif req.get('operation') == 'saveProjectFile':
+            result = save_project_file(req)
+        elif req.get('operation') == 'databaseInventory':
+            result = database_inventory(req)
+        elif req.get('operation') == 'databaseSetup':
+            result = database_setup(req)
+        elif req.get('operation') == 'createProjectDatabase':
+            result = create_project_database(req)
+        elif req.get('operation') == 'configureDatabaseAccess':
+            result = configure_database_access(req)
+        elif req.get('operation') == 'startComposeDeployment':
+            result = start_compose_deployment(req)
+        elif req.get('operation') == 'activateManagedCompose':
+            result = start_managed_compose(req)
+        elif req.get('operation') == 'deleteManagedCompose':
+            result = delete_managed_compose(req)
+        else:
+            result = provision(req)
+    print(json.dumps(result, separators=(',', ':')))
+
+if __name__ == '__main__':
+    if len(sys.argv) == 4 and sys.argv[1] in ('--deploy-compose', '--activate-managed-compose'):
+        try:
+            if not compose_worker_unit(sys.argv[2], sys.argv[3]):
+                raise SafeProvisioningError('invalid-compose-worker', 'Starting deployment',
+                                           'Start Compose deployments through the assigned systemd unit.')
+            worker = deploy_compose if sys.argv[1] == '--deploy-compose' else activate_managed_compose
+            sys.exit(worker(sys.argv[2], sys.argv[3]))
+        except Exception as exc:
+            try: log_unexpected_exception(exc)
+            except Exception: pass
+            sys.exit(1)
+    if len(sys.argv) == 3 and sys.argv[1] == '--install-database-engine':
+        try:
+            install_database_engine(sys.argv[2])
+        except Exception as exc:
+            try: log_unexpected_exception(exc)
+            except Exception: pass
+            sys.exit(1)
+        sys.exit(0)
+    try:
+        main()
+    except SafeProvisioningError as exc:
+        print(json.dumps({'succeeded': False, 'stage': exc.stage, 'errorCode': exc.code, 'safeMessage': exc.message}, separators=(',', ':')))
+        sys.exit(0)
+    except Exception as exc:
+        try:
+            log_unexpected_exception(exc)
+        except Exception:
+            pass
+        print(json.dumps({'succeeded': False, 'stage': 'Provisioning failed', 'errorCode': 'internal-error', 'safeMessage': 'The VPS helper failed safely. Check /var/log/vps-panel-helper.log on the VPS at the failure time.'}, separators=(',', ':')))
+        sys.exit(0)

@@ -1,0 +1,79 @@
+@using VpsDeploymentPanel.Web.Models
+@{
+    ViewData["Title"] = "System monitoring";
+    var refresh = (int)(ViewBag.RefreshSeconds ?? 30);
+}
+<div class="page-heading">
+  <div><span class="eyebrow">INFRASTRUCTURE</span><h1>System monitoring</h1><p>Ubuntu host health and resource history</p></div>
+  <div class="monitoring-toolbar"><span id="monitoringUpdated" class="small text-secondary">Loading host metrics-</span><select id="range" class="form-select form-select-sm" aria-label="Chart time range"><option value="1h">Last hour</option><option value="24h">24 hours</option><option value="7d">7 days</option><option value="30d">30 days</option></select></div>
+</div>
+<div role="status" id="collectorUnavailable" class="alert alert-warning d-none"></div>
+<div class="row g-3 mb-3">
+  <div class="col-6 col-xl-3"><a class="metric-card" href="#cpuChart"><span>CPU usage</span><strong id="cpuValue">-</strong><div class="progress"><div id="cpuProgress" class="progress-bar bg-primary" style="width:0%"></div></div><small>Whole server</small></a></div>
+  <div class="col-6 col-xl-3"><a class="metric-card" href="#cpuChart"><span>Memory</span><strong id="memoryValue">-</strong><div class="progress"><div id="memoryProgress" class="progress-bar bg-info" style="width:0%"></div></div><small id="memoryDetail">Used of total</small></a></div>
+  <div class="col-6 col-xl-3"><a class="metric-card" href="#storage"><span>Root storage</span><strong id="diskValue">-</strong><div class="progress"><div id="diskProgress" class="progress-bar bg-warning" style="width:0%"></div></div><small id="diskDetail">Used of total</small></a></div>
+  <div class="col-6 col-xl-3"><a class="metric-card" href="#hostDetails"><span>System uptime</span><strong id="uptimeValue">-</strong><small id="loadValue">Load 1 / 5 / 15: -</small></a></div>
+</div>
+<div class="row g-3 mb-3">
+  <div class="col-xl-8"><section class="panel-card chart-widget h-100"><div class="panel-card-heading"><div><h2>Resource overview</h2><p>CPU and memory utilization over time</p></div><span class="status-pill">@refresh sec refresh</span></div><div class="widget-summary"><div><span>Average CPU</span><strong id="averageCpu">-</strong></div><div><span>Peak CPU</span><strong id="peakCpu">-</strong></div><div><span>Average memory</span><strong id="averageMemory">-</strong></div></div><div class="chart-stage"><canvas id="cpuChart" aria-label="CPU and memory history"></canvas></div><div class="widget-legend"><span><i class="series-blue"></i>CPU</span><span><i class="series-teal"></i>Memory</span></div><div class="widget-foot"><span id="chartTimeSpan">Waiting for samples</span><span>Hover or use arrow keys to inspect</span></div></section></div>
+  <div class="col-xl-4"><section class="panel-card chart-widget h-100" id="storage"><div class="panel-card-heading"><div><h2>Storage capacity</h2><p>Root filesystem - latest sample</p></div><span class="widget-kicker">Used / free</span></div><div class="chart-stage chart-stage-ring"><canvas id="storageRing" aria-label="Storage capacity"></canvas></div><div class="storage-values"><div><span>Used</span><strong id="storageUsed">-</strong></div><div><span>Available</span><strong id="storageFree">-</strong></div></div><div class="widget-legend justify-content-center"><span><i class="series-blue"></i>Used space</span><span><i class="series-track"></i>Free space</span></div><div class="widget-foot"><span>Track capacity before deployments</span></div></section></div>
+</div>
+<div class="row g-3 mb-3">
+  <div class="col-xl-6"><section class="panel-card chart-widget h-100"><div class="panel-card-heading"><div><h2>Network traffic</h2><p>Receive and send rates - grouped sample averages</p></div></div><div class="widget-summary"><div><span>Receiving now</span><strong id="networkIn">-</strong></div><div><span>Sending now</span><strong id="networkOut">-</strong></div></div><div class="chart-stage chart-stage-compact"><canvas id="networkChart" aria-label="Network throughput history"></canvas></div><div class="widget-legend"><span><i class="series-blue"></i>Received</span><span><i class="series-teal"></i>Sent</span></div></section></div>
+  <div class="col-xl-6"><section class="panel-card chart-widget h-100"><div class="panel-card-heading"><div><h2>Storage trend</h2><p>Root filesystem utilization over time</p></div></div><div class="widget-summary"><div><span>Reading now</span><strong id="diskRead">-</strong></div><div><span>Writing now</span><strong id="diskWrite">-</strong></div></div><div class="chart-stage chart-stage-compact"><canvas id="diskChart" aria-label="Storage history"></canvas></div><div class="widget-foot"><span><i class="legend-dot" style="background:var(--chart-amber)"></i>Storage used</span><span>Disk I/O utilization <strong id="diskUtil">-</strong></span></div></section></div>
+</div>
+<div class="row g-3 mt-1"><div class="col-lg-8"><section class="panel-card"><div class="panel-card-heading"><div><h2>Recent alerts</h2><p>Conditions requiring attention</p></div><a asp-action="Alerts" class="btn btn-sm btn-outline-primary" asp-controller="Monitoring">All alerts</a></div><div id="alertTeaser" class="empty-state">No active alerts recorded.</div></section></div><div class="col-lg-4"><section class="panel-card"><div class="panel-card-heading"><div><h2 id="hostDetails">Host details</h2><p>Collection status</p></div></div><div class="detail-row"><span>Last sample</span><strong id="lastSample">-</strong></div><div class="detail-row"><span>Metric source</span><strong>Ubuntu procfs</strong></div><div class="detail-row"><span>Refresh cadence</span><strong>@refresh seconds</strong></div><div class="detail-row"><span>Data scope</span><strong>Whole server</strong></div></section></div></div>
+@section Scripts {
+<script src="~/js/charts.js" asp-append-version="true"></script>
+<script>
+(() => {
+ const range = document.getElementById('range');
+ const refreshMs = Math.max(10, @refresh) * 1000;
+ const fmt = n => n == null ? '-' : new Intl.NumberFormat().format(n);
+ const bytes = n => n == null ? '-' : (n / 1073741824).toFixed(1) + ' GB';
+ const pct = n => n == null ? '-' : n.toFixed(1) + '%';
+ let requestVersion = 0, cachedData;
+ async function load(){
+   const version = ++requestVersion;
+   try {
+   const response=await fetch('/api/monitoring/system?range='+range.value,{headers:{'Accept':'application/json'},signal:AbortSignal.timeout(15000)});
+   if(!response.ok) throw new Error(response.status === 401 ? 'Your session expired. Sign in again to refresh metrics.' : 'Metrics could not be refreshed. Retrying automatically.');
+   const data=await response.json();
+   if(version !== requestVersion) return;
+   cachedData = data;
+   const rows=data.points||[], latest=data.latest;
+   const banner=document.getElementById('collectorUnavailable');
+   banner.classList.toggle('d-none',!data.unavailableReason && !data.isStale);
+   banner.textContent=data.unavailableReason || (data.isStale?'Metrics are stale. The latest sample may not reflect the current host state.':'');
+   if(!latest){document.getElementById('monitoringUpdated').textContent='No samples in this time range';for(const id of ['cpuValue','memoryValue','diskValue','uptimeValue','networkIn','networkOut','lastSample','memoryDetail','diskDetail','loadValue','diskRead','diskWrite','diskUtil'])document.getElementById(id).textContent='-';for(const id of ['cpuProgress','memoryProgress','diskProgress'])document.getElementById(id).style.width='0%';document.getElementById('chartTimeSpan').textContent='Waiting for collected data';renderCharts(data);return;}
+   document.getElementById('monitoringUpdated').textContent=data.isStale?'Stale - '+new Date(latest.collectedAt).toLocaleString():'Updated '+new Date(latest.collectedAt).toLocaleTimeString();if(rows.length)document.getElementById('chartTimeSpan').textContent=new Date(rows[0].collectedAt).toLocaleString()+' - '+new Date(rows.at(-1).collectedAt).toLocaleString();
+   document.getElementById('lastSample').textContent=new Date(latest.collectedAt).toLocaleString();
+   document.getElementById('cpuValue').textContent=pct(latest.cpuUsagePercent); document.getElementById('cpuProgress').style.width=(latest.cpuUsagePercent||0)+'%';
+   const mem=latest.memoryTotalBytes>0&&latest.memoryUsedBytes!=null?latest.memoryUsedBytes*100/latest.memoryTotalBytes:null;
+   document.getElementById('memoryValue').textContent=pct(mem);document.getElementById('memoryProgress').style.width=(mem||0)+'%';document.getElementById('memoryDetail').textContent=bytes(latest.memoryUsedBytes)+' used of '+bytes(latest.memoryTotalBytes);
+   document.getElementById('diskValue').textContent=pct(latest.diskUsagePercent);document.getElementById('diskProgress').style.width=(latest.diskUsagePercent||0)+'%';document.getElementById('diskDetail').textContent=bytes(latest.diskUsedBytes)+' used - '+bytes(latest.diskAvailableBytes)+' free';
+   const up=latest.uptimeSeconds||0;document.getElementById('uptimeValue').textContent=Math.floor(up/86400)+'d '+Math.floor(up%86400/3600)+'h';document.getElementById('loadValue').textContent=`Load ${latest.loadAverage1??'-'} / ${latest.loadAverage5??'-'} / ${latest.loadAverage15??'-'}`;
+   const rate=n=>n==null?'-':n<1024?n.toFixed(0)+' B/s':n<1048576?(n/1024).toFixed(1)+' KB/s':(n/1048576).toFixed(1)+' MB/s';document.getElementById('networkIn').textContent=rate(latest.networkReceiveBytesPerSecond);document.getElementById('networkOut').textContent=rate(latest.networkSendBytesPerSecond);document.getElementById('diskRead').textContent=rate(latest.diskReadBytesPerSecond);document.getElementById('diskWrite').textContent=rate(latest.diskWriteBytesPerSecond);document.getElementById('diskUtil').textContent=pct(latest.diskUtilizationPercent);
+   renderCharts(data);
+   } catch(error) {
+     if(version !== requestVersion) return;
+     const banner=document.getElementById('collectorUnavailable');banner.classList.remove('d-none');banner.textContent=error.name==='TimeoutError'?'Monitoring request timed out. Retrying automatically.':error.message;
+     document.getElementById('monitoringUpdated').textContent='Refresh failed - showing last received data';
+   }
+ }
+ function renderCharts(data) {
+   VpsCharts.system(data,{resource:'cpuChart',network:'networkChart',disk:'diskChart',ring:'storageRing'});
+   const rows=data.points||[],cpu=rows.map(x=>x.cpuUsagePercent).filter(x=>typeof x==='number'&&Number.isFinite(x));
+   const memory=rows.filter(x=>x.memoryTotalBytes>0&&x.memoryUsedBytes!=null).map(x=>x.memoryUsedBytes*100/x.memoryTotalBytes);
+   const average=values=>values.length?values.reduce((a,b)=>a+b,0)/values.length:null;
+   document.getElementById('averageCpu').textContent=pct(average(cpu));
+   document.getElementById('peakCpu').textContent=pct(cpu.length?cpu.reduce((a,b)=>Math.max(a,b),0):null);
+   document.getElementById('averageMemory').textContent=pct(average(memory));
+   document.getElementById('storageUsed').textContent=bytes(data.latest?.diskUsedBytes);
+   document.getElementById('storageFree').textContent=bytes(data.latest?.diskAvailableBytes);
+ }
+async function alerts(){try{const r=await fetch('/api/monitoring/alerts');if(!r.ok)throw new Error('Alerts unavailable');const data=await r.json(),el=document.getElementById('alertTeaser');el.replaceChildren();if(!data.length){el.textContent='No active alerts recorded.';return;}for(const a of data){const link=document.createElement('a');link.className='alert alert-warning py-2 mb-2 d-block';link.href=a.projectId?'/Monitoring/Projects/'+encodeURIComponent(a.projectId):'/Monitoring/Alerts';const title=document.createElement('strong');title.textContent=a.severity+' - '+a.category;const summary=document.createElement('div');summary.textContent=a.summary;link.append(title,summary);el.append(link);}}catch{document.getElementById('alertTeaser').textContent='Alerts could not be refreshed. Open All alerts or try again shortly.';}}
+ range.addEventListener('change',load);load();alerts();setInterval(()=>{if(!document.hidden){load();alerts();}},refreshMs);
+})();
+</script>
+}

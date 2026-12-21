@@ -1,0 +1,11 @@
+@model VpsDeploymentPanel.Web.ViewModels.WorkflowPreview
+@{ ViewData["Title"] = "CI/CD workflow"; }
+<div class="mb-3"><a asp-action="Details" asp-route-id="@ViewContext.RouteData.Values["id"]">? Project details</a><h1 class="h3 mt-2">CI/CD workflow</h1><p class="text-secondary">Review the generated workflow, save it in the configured GitHub repository, then add its variables and secrets.</p></div>
+<div class="row g-3 mb-4">
+    <div class="col-md-6"><div class="card card-body h-100"><h2 class="h5">GitHub repository variables</h2><ul class="mb-0">@foreach (var variable in Model.RequiredVariables) { <li><code>@variable</code></li> }</ul></div></div>
+    <div class="col-md-6"><div class="card card-body h-100"><h2 class="h5">GitHub Environment secrets</h2><ul class="mb-0">@foreach (var secret in Model.RequiredSecrets) { <li><code>@secret</code></li> }</ul></div></div>
+</div>
+<div class="alert alert-warning">Create a GitHub Environment named for this project's deployment environment. Set FTP_SERVER and FTP_PORT as repository variables; set FTP_USERNAME and FTP_PASSWORD as environment secrets. The workflow uses encrypted FTPS and uploads the app to /incoming/app/, then uploads the commit SHA marker to /incoming/deploy-id.txt.</div>
+<p><strong>Save as:</strong> <code>.github/workflows/@Model.FileName</code></p>
+<a asp-action="DownloadWorkflow" asp-route-id="@ViewContext.RouteData.Values["id"]" class="btn btn-primary mb-3">Download workflow YAML</a>
+<details><summary>Preview generated YAML</summary><pre class="bg-light border rounded p-3 mt-3 overflow-auto"><code>@Model.Yaml</code></pre></details>

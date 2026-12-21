@@ -1,0 +1,8 @@
+@model VpsDeploymentPanel.Web.Models.ExistingSiteInput
+@{ ViewData["Title"] = "Configure existing site monitoring"; }
+<div class="page-heading"><div><h1>Monitor an existing site</h1><p>Connect a website that is already deployed.</p></div></div>
+<section class="panel-card"><form method="post" asp-action="Configure"><input asp-for="Id" type="hidden" /><div asp-validation-summary="All" class="text-danger" role="alert"></div>
+<div class="mb-3"><label asp-for="Name" class="form-label">Site name</label><input asp-for="Name" class="form-control" /></div>
+<div class="mb-4"><label asp-for="HealthCheckUrl" class="form-label">HTTPS health URL</label><input asp-for="HealthCheckUrl" class="form-control" placeholder="https://example.com/health" /><div class="form-text">Use a public HTTPS endpoint returning HTTP 200-299. Private addresses and redirects are blocked. A valid TLS certificate is required.</div></div>
+<div class="info-strip mb-4">Adds availability, response time, health history, and alerts using your monitoring and email settings. Registration does not modify site files or server configuration. Process resources, logs, and certificate-expiry inventory require separate collector integration.</div>
+<button type="submit" class="btn btn-primary">Save monitoring</button> <a asp-action="Index" class="btn btn-outline-secondary">Cancel</a></form></section>

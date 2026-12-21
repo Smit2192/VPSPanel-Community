@@ -1,0 +1,95 @@
+@model VpsDeploymentPanel.Web.ViewModels.SslManagerViewModel
+@{ ViewData["Title"] = "SSL Manager"; }
+
+<div class="page-heading"><div class="page-heading-copy"><h1>SSL Manager</h1></div></div>
+
+<section class="panel-card">
+    <form asp-action="Index" method="get" class="d-flex flex-wrap gap-2 align-items-end mb-3">
+        <div>
+            <label class="form-label" for="ssl-search">Search domains and projects</label>
+            <input type="search" class="form-control" id="ssl-search" name="q" value="@Model.Search" maxlength="253" />
+        </div>
+        <button type="submit" class="btn btn-primary">Search</button>
+        @if (Model.Search.Length > 0)
+        {
+            <a asp-action="Index" class="btn btn-outline-secondary">Clear</a>
+        }
+    </form>
+    @if (Model.Domains.Count == 0)
+    {
+        <p class="empty-state">@(Model.Search.Length > 0 ? "No domains match your search." : "Add a domain in project settings to manage its certificate here.")</p>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table align-middle">
+                <caption class="visually-hidden">Project domain certificates</caption>
+                <thead><tr><th scope="col">Domain</th><th scope="col">Project</th><th scope="col">Certificate</th><th scope="col">Expires</th><th scope="col">Actions</th></tr></thead>
+                <tbody>
+                @foreach (var row in Model.Domains)
+                {
+                    var domain = row.Domain;
+                    var wildcard = domain.HostName.StartsWith("*.", StringComparison.Ordinal);
+                    <tr>
+                        <th scope="row" class="text-break">@domain.HostName</th>
+                        <td><a asp-controller="ProjectSettings" asp-action="Index" asp-route-id="@domain.ProjectId" asp-fragment="domains-heading">@row.ProjectName</a></td>
+                        <td>
+                            <span class="status-pill">@row.Status</span>
+                            @if (row.Certificate?.LastSafeError is { Length: > 0 } error)
+                            {
+                                <small class="d-block text-danger mt-1">@error</small>
+                            }
+                        </td>
+                        <td>
+                            @if (row.Certificate?.ExpiresAt is { } expiry && domain.SslEnabled)
+                            {
+                                <time datetime="@expiry.ToString("yyyy-MM-dd")">@expiry.ToString("dd MMM yyyy")</time>
+                            }
+                            else
+                            {
+                                <span class="text-body-secondary">—</span>
+                            }
+                        </td>
+                        <td>
+                            @if (row.MonitoringOnly)
+                            {
+                                <span class="text-body-secondary">Managed on the hosting server</span>
+                            }
+                            else
+                            {
+                                @if (domain.SslEnabled)
+                                {
+                                    <form asp-controller="ProjectSettings" asp-action="RenewSsl" asp-route-id="@domain.ProjectId" asp-route-domainId="@domain.Id" method="post" class="mb-2">
+                                        <input type="hidden" name="fromSslManager" value="true" />
+                                        <button class="btn btn-outline-primary btn-sm" type="submit" aria-label="Issue or renew SSL for @domain.HostName">Issue or renew SSL</button>
+                                    </form>
+                                }
+                                <details>
+                                    <summary>SSL settings<span class="visually-hidden"> for @domain.HostName</span></summary>
+                                    <form asp-controller="ProjectSettings" asp-action="SaveSsl" asp-route-id="@domain.ProjectId" asp-route-domainId="@domain.Id" method="post" class="mt-2">
+                                        @if (wildcard)
+                                        {
+                                            <input type="hidden" name="sslEnabled" value="true" />
+                                            <p class="small mb-1">SSL is required for wildcard domains.</p>
+                                        }
+                                        else
+                                        {
+                                            <label class="form-check"><input class="form-check-input" type="checkbox" name="sslEnabled" value="true" checked="@domain.SslEnabled" /> Enable SSL</label>
+                                        }
+                                        <label class="form-check"><input class="form-check-input" type="checkbox" name="redirectHttpToHttps" value="true" checked="@(domain.SslEnabled && domain.RedirectHttpToHttps)" /> Redirect HTTP to HTTPS</label>
+                                        @if (domain.SslEnabled && !wildcard)
+                                        {
+                                            <label class="form-check"><input class="form-check-input" type="checkbox" name="confirmed" value="true" /> Confirm disabling HTTPS</label>
+                                        }
+                                        <button class="btn btn-primary btn-sm mt-2" type="submit">Save SSL settings</button>
+                                    </form>
+                                </details>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>

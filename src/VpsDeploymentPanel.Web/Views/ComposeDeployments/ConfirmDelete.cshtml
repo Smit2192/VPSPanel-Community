@@ -1,0 +1,13 @@
+@model VpsDeploymentPanel.Web.Controllers.ManagedComposeDeleteView
+@{ ViewData["Title"] = "Delete Compose stack"; }
+
+<div class="page-heading">
+    <h1>Delete @Model.Name</h1>
+</div>
+<section class="panel-card">
+    <p>Deleting the stack removes its containers and takes both domains offline. The VPS keeps an archive of deployed configuration and retains the database, uploads, and log volumes.</p>
+    <form asp-action="Delete" asp-route-id="@Model.Id" method="post" class="d-flex flex-wrap gap-2">
+        <button class="btn btn-danger" type="submit">Delete stack</button>
+        <a asp-action="Index" class="btn btn-outline-secondary">Cancel</a>
+    </form>
+</section>

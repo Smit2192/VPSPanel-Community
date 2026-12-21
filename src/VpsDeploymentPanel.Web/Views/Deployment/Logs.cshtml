@@ -1,0 +1,36 @@
+@model VpsDeploymentPanel.Web.Controllers.BuildLogView
+@{ ViewData["Title"] = "Deployment logs"; }
+@if (Model.ServerBuild && Model.Release.Status is "DeployQueued" or "Preparing" or "Building" or "Deploying") { <meta http-equiv="refresh" content="5" /> }
+<div class="page-heading"><div><span class="eyebrow">PROJECT / DEPLOYMENT LOGS</span><h1>@Model.Project.Name</h1><p>@Model.Release.ReleaseId · @Model.Release.Status · <code>@Model.Release.CommitSha</code></p></div><a asp-controller="Projects" asp-action="Deployments" asp-route-id="@Model.Project.Id" class="btn btn-outline-secondary">Deployment history</a></div>
+<div class="d-flex flex-wrap gap-2 mb-4">
+    <a asp-action="Logs" asp-route-id="@Model.Project.Id" asp-route-releaseId="@Model.Release.Id" asp-route-jobId="@Model.SelectedJob" class="btn btn-outline-primary">Refresh logs</a>
+    @if (Model.RunUrl is not null) { <a href="@Model.RunUrl" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary">Full logs on GitHub</a> }
+    @if (Model.Release.Status == "Failed") { <form asp-action="Retry" asp-route-id="@Model.Project.Id" asp-route-releaseId="@Model.Release.Id" method="post"><button class="btn btn-primary">Retry current branch</button></form> }
+</div>
+@if (Model.Release.FailureDetails is not null) { <div class="alert alert-danger" role="alert">@Model.Release.FailureDetails</div> }
+@if (Model.ServerBuild) {
+<section class="panel-card mb-4" aria-label="VPS deployment progress"><h2>Deployment progress</h2>
+<ol class="mb-0">
+    <li>Queued and commit pinned: @Model.Release.CommitSha</li>
+    <li>Server setup: @(Model.Events.Any(item => item.Stage == "Server.Setup" && item.Outcome == "Succeeded") ? "Complete" : Model.Release.Status == "Failed" ? "Stopped" : "In progress")</li>
+    <li>Source and build: @(Model.Events.Any(item => item.Stage == "Server.Build" && item.Outcome == "Succeeded") ? "Complete" : Model.Release.Status == "Failed" ? "Stopped" : Model.Release.Status == "Building" ? "In progress" : "Waiting")</li>
+    <li>Activation: @(Model.Release.Status == "Deployed" ? "Live" : Model.Release.Status == "Failed" ? "Stopped" : Model.Release.Status == "Deploying" ? "In progress" : "Waiting")</li>
+</ol><p class="small text-secondary mt-3 mb-0">This page refreshes every 5 seconds while deployment is running. Build commands and test output appear below.</p></section>
+}
+<section class="panel-card mb-4"><h2>Server deployment events</h2><div class="table-responsive"><table class="table"><thead><tr><th>Time (UTC)</th><th>Stage</th><th>Outcome</th><th>Details</th></tr></thead><tbody>
+@foreach (var item in Model.Events) { <tr><td>@item.OccurredAt.UtcDateTime.ToString("g")</td><td>@item.Stage</td><td>@item.Outcome</td><td>@item.SafeDetails</td></tr> }
+@if (Model.Events.Count == 0) { <tr><td colspan="4">No server events recorded yet.</td></tr> }
+</tbody></table></div></section>
+@if (!Model.ServerBuild) {
+<section class="panel-card mb-4"><h2>GitHub build steps</h2>
+@if (Model.Error is not null) { <div class="alert alert-info" role="status">@Model.Error</div> }
+@if (Model.Jobs is { } jobs) {
+    @foreach (var job in jobs.EnumerateArray()) {
+        <h3 class="h5"><a asp-action="Logs" asp-route-id="@Model.Project.Id" asp-route-releaseId="@Model.Release.Id" asp-route-jobId="@job.GetProperty("id").GetInt64()">@job.GetProperty("name").GetString()</a> — @job.GetProperty("status").GetString() / @job.GetProperty("conclusion").GetString()</h3>
+        <ul>@foreach (var step in job.GetProperty("steps").EnumerateArray()) { <li>@step.GetProperty("name").GetString() — @step.GetProperty("status").GetString() / @step.GetProperty("conclusion").GetString()</li> }</ul>
+    }
+    @if (jobs.GetArrayLength() == 0) { <p>No build jobs available yet.</p> }
+}
+</section>
+}
+<section class="panel-card"><h2>@(Model.ServerBuild ? "VPS build output" : "Selected job output")</h2><p>Output is limited to 512 KiB.</p><pre class="overflow-auto" tabindex="0" aria-label="Build job output" style="max-height: 36rem; white-space: pre-wrap; overflow-wrap: anywhere;"><code>@Model.Log</code></pre></section>

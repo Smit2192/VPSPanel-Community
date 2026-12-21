@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VpsDeploymentPanel.Web/VpsDeploymentPanel.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VpsDeploymentPanel.Tests/VpsDeploymentPanel.Tests.csproj" />
+  </Folder>
+</Solution>

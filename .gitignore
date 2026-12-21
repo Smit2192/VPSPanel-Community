@@ -1,0 +1,27 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+.env
+.env.*
+!.env.example
+**/app.db
+**/secrets.json
+.dotnet-home/
+.compile-check/
+*.tmp
+__pycache__/
+*.pyc
+
+# Local operations
+*.pfx
+*.pem
+*.key
+*.bak
+*.pubxml
+panel.env
+panel-login.txt
+appsettings.Production.json
+*.log

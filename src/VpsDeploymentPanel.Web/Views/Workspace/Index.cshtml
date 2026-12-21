@@ -1,0 +1,18 @@
+@model List<DeploymentProject>
+@{ ViewData["Title"] = "My projects"; }
+<div class="page-heading"><div><span class="eyebrow">WORKSPACE</span><h1>My projects</h1><p>Projects shared with your account by an administrator.</p></div></div>
+<section class="panel-card">
+@if (Model.Count == 0)
+{
+    <h2>No projects assigned</h2><p>Ask an administrator to give your account access to a project.</p>
+}
+else
+{
+    <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Project</th><th>Domain</th><th>Environment</th><th><span class="visually-hidden">Actions</span></th></tr></thead><tbody>
+    @foreach (var project in Model)
+    {
+        <tr><td>@project.Name</td><td>@project.Domain</td><td>@project.Environment</td><td><a asp-action="Details" asp-route-id="@project.Id" class="btn btn-sm btn-outline-primary" aria-label="View @project.Name">View project</a></td></tr>
+    }
+    </tbody></table></div>
+}
+</section>

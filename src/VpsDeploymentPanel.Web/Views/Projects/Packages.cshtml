@@ -1,0 +1,54 @@
+@model VpsDeploymentPanel.Web.ViewModels.NodePackagesViewModel
+@using VpsDeploymentPanel.Web.Models
+@{ ViewData["Title"] = "Node packages"; }
+
+<div class="page-heading">
+    <div><a asp-action="Details" asp-route-id="@Model.ProjectId" class="back-link">&larr; @Model.ProjectName</a><span class="eyebrow">PROJECT CONFIGURATION</span><h1>Node packages</h1><p>Manage packages injected into Node.js and React builds on GitHub Actions.</p></div>
+</div>
+
+@if (Model.Components.Count == 0)
+{
+    <section class="panel-card"><p class="empty-state mb-0">This project has no Node.js or React component. Add one to manage npm packages.</p></section>
+}
+else
+{
+    <div class="row g-4">
+        <div class="col-lg-7">
+            @foreach (var component in Model.Components)
+            {
+                <section class="panel-card mb-3">
+                    <div class="panel-card-heading"><div><span class="eyebrow">DEPLOYED FILES</span><h2 class="h5">Declared packages</h2><p>Read from package manifests on the VPS.</p></div><span class="count-badge">@Model.RepositoryPackages.Count</span></div>
+                    @if (Model.RepositoryMessage is not null) { <p class="alert alert-warning">@Model.RepositoryMessage</p> }
+                    else if (Model.RepositoryPackages.Count == 0) { <p class="empty-state">No dependencies were declared in package.json.</p> }
+                    else { <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Package</th><th>Version</th><th>Type</th></tr></thead><tbody>@foreach (var package in Model.RepositoryPackages) { <tr><td><code>@package.Name</code></td><td>@package.Version</td><td>@(package.IsDevDependency ? "Development" : "Runtime")</td></tr> }</tbody></table></div> }
+                </section>
+                <section class="panel-card mb-3">
+                    <div class="panel-card-heading"><div><span class="eyebrow">@component.Name</span><h2 class="h5">Packages</h2></div><span class="count-badge">@component.NodePackages.Count</span></div>
+                    @if (component.NodePackages.Count == 0) { <p class="empty-state mb-0">No panel-managed packages.</p> }
+                    else
+                    {
+                        <div class="table-responsive"><table class="table align-middle"><thead><tr><th>Package</th><th>Version</th><th>Type</th><th></th></tr></thead><tbody>
+                        @foreach (var package in component.NodePackages.OrderBy(x => x.Name))
+                        {
+                            <tr><td><code>@package.Name</code></td><td>@package.Version</td><td>@(package.IsDevDependency ? "Development" : "Runtime")</td><td><form asp-action="RemovePackage" asp-route-id="@Model.ProjectId" method="post"><input type="hidden" name="packageId" value="@package.Id" />@Html.AntiForgeryToken()<button class="btn btn-sm btn-outline-danger" type="submit">Remove</button></form></td></tr>
+                        }
+                        </tbody></table></div>
+                    }
+                </section>
+            }
+        </div>
+        <div class="col-lg-5">
+            <section class="panel-card"><div class="panel-card-heading"><div><h2 class="h5">Add package</h2><p>Package installation runs during the generated CI/CD build.</p></div></div>
+                <form asp-action="AddPackage" asp-route-id="@Model.ProjectId" method="post">
+                    @Html.AntiForgeryToken()
+                    <label asp-for="ComponentId" class="form-label">Component</label><select asp-for="ComponentId" class="form-select mb-3">@foreach (var component in Model.Components) { <option value="@component.Id">@component.Name</option> }</select>
+                    <label asp-for="Name" class="form-label">npm package</label><input asp-for="Name" class="form-control" placeholder="axios or @@my-org/ui" /><span asp-validation-for="Name" class="text-danger"></span>
+                    <label asp-for="Version" class="form-label mt-3">Version or range</label><input asp-for="Version" class="form-control" placeholder="latest, ^1.2.3" /><span asp-validation-for="Version" class="text-danger"></span>
+                    <div class="form-check mt-3"><input asp-for="IsDevDependency" class="form-check-input" /><label asp-for="IsDevDependency" class="form-check-label">Development dependency</label></div>
+                    <button class="btn btn-primary mt-3" type="submit">Add package</button>
+                </form>
+            </section>
+        </div>
+    </div>
+}
+@section Scripts { <partial name="_ValidationScriptsPartial" /> }

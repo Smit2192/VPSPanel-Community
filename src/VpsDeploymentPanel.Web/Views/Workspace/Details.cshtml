@@ -1,0 +1,21 @@
+@model AssignedProjectDetails
+@{ ViewData["Title"] = Model.Project.Name; }
+<div class="page-heading"><div><span class="eyebrow">MY PROJECTS</span><h1>@Model.Project.Name</h1><p>@Model.Project.Domain · @Model.Project.Environment</p></div><a asp-action="Index" class="btn btn-outline-secondary">My projects</a></div>
+<section class="panel-card mb-4"><h2>Components</h2><div class="table-responsive"><table class="table"><thead><tr><th>Name</th><th>Technology</th><th>Route</th></tr></thead><tbody>
+@foreach (var component in Model.Project.Components)
+{
+    <tr><td>@component.Name</td><td>@component.Technology</td><td>@component.Route</td></tr>
+}
+@if (Model.Project.Components.Count == 0) { <tr><td colspan="3">No components configured.</td></tr> }
+</tbody></table></div></section>
+<section class="panel-card mb-4"><h2>Recent health checks</h2><div class="table-responsive"><table class="table"><thead><tr><th>Checked</th><th>Status</th><th>HTTP status</th><th>Response time</th></tr></thead><tbody>
+@foreach (var check in Model.Health)
+{
+    <tr><td>@check.CheckedAt.ToString("u")</td><td>@check.Status</td><td>@check.HttpStatusCode</td><td>@(check.ResponseTimeMilliseconds?.ToString() ?? "—") ms</td></tr>
+}
+@if (Model.Health.Count == 0) { <tr><td colspan="4">No health checks collected yet.</td></tr> }
+</tbody></table></div></section>
+<section class="panel-card"><h2>Active alerts</h2>
+@foreach (var alert in Model.Alerts) { <p><strong>@alert.Severity</strong> · @alert.Summary</p> }
+@if (Model.Alerts.Count == 0) { <p>No active alerts.</p> }
+</section>

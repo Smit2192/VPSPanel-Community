@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Fixed-operation root filesystem export. No user paths or shell commands accepted."""
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+ROOT = Path('/var/lib/vps-panel-snapshots')
+SELF = '/usr/local/sbin/vps-panel-snapshot-helper'
+EXCLUDES = ['/proc', '/sys', '/dev', '/run', '/tmp', '/var/tmp', '/mnt', '/media', str(ROOT)]
+
+def job_path(identifier):
+    if not isinstance(identifier, str) or not re.fullmatch(r'[a-f0-9]{32}', identifier):
+        raise ValueError('Invalid snapshot identifier.')
+    return ROOT / identifier
+
+def save(job, state, message):
+    path = job / 'status.json'
+    temp = job / 'status.tmp'
+    temp.write_text(json.dumps({'id': job.name, 'state': state, 'message': message, 'createdAt': (job / 'created').read_text(),
+                               'size': (job / 'rootfs.tar.gz.gpg').stat().st_size if (job / 'rootfs.tar.gz.gpg').exists() else 0}))
+    os.chmod(temp, 0o600)
+    os.replace(temp, path)
+
+def status(job):
+    result = json.loads((job / 'status.json').read_text())
+    if result['state'] in ('Queued', 'Running'):
+        active = subprocess.run(['systemctl', 'is-active', 'vps-panel-snapshot-' + job.name], capture_output=True, text=True)
+        if active.stdout.strip() not in ('active', 'activating'):
+            save(job, 'Failed', 'Snapshot worker stopped. Delete this export and try again.')
+            (job / 'password').unlink(missing_ok=True)
+            result = json.loads((job / 'status.json').read_text())
+    return result
+
+def worker(identifier):
+    job = job_path(identifier)
+    tar = encrypt = None
+    try:
+        save(job, 'Running', 'Exporting the root filesystem. Mounted volumes are excluded.')
+        archive = job / 'rootfs.tar.gz.gpg'
+        command = ['tar', '--create', '--gzip', '--one-file-system', '--acls', '--xattrs', '--numeric-owner']
+        command += ['--exclude=.' + path for path in EXCLUDES]
+        command += ['-C', '/', '.']
+        tar = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        encrypt = subprocess.Popen(['gpg', '--batch', '--yes', '--pinentry-mode', 'loopback', '--passphrase-file', str(job / 'password'),
+                                    '--symmetric', '--cipher-algo', 'AES256', '--output', str(archive)],
+                                   stdin=tar.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tar.stdout.close()
+        deadline = time.monotonic() + 21600
+        while encrypt.poll() is None:
+            if time.monotonic() > deadline or shutil.disk_usage(ROOT).free < 2 * 1024**3:
+                raise RuntimeError('Snapshot exceeded its time or free-space limit.')
+            time.sleep(2)
+        tar_code = tar.wait(timeout=30)
+        if encrypt.returncode != 0 or tar_code not in (0, 1):
+            raise RuntimeError('Filesystem export failed. Check disk space and installed tar/gpg tools.')
+        os.chmod(archive, 0o600)
+        save(job, 'Ready', 'Encrypted root filesystem archive. Live files may have changed during export; use database-native backups for consistency.' if tar_code == 1 else 'Encrypted root filesystem archive ready. This is a live file archive, not a bootable disk image.')
+    except Exception:
+        for process in (tar, encrypt):
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
+        (job / 'rootfs.tar.gz.gpg').unlink(missing_ok=True)
+        save(job, 'Failed', 'Export failed or ran out of reserved disk space. At least 2 GB must remain free. Check system journal for worker status.')
+    finally:
+        (job / 'password').unlink(missing_ok=True)
+
+def main():
+    if os.geteuid() != 0:
+        raise ValueError('Root helper installation is required.')
+    os.umask(0o077)
+    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if ROOT.is_symlink() or ROOT.stat().st_uid != 0:
+        raise ValueError('Invalid snapshot directory ownership.')
+    if len(sys.argv) == 3 and sys.argv[1] == '--worker':
+        worker(sys.argv[2])
+        return
+    if len(sys.argv) != 1:
+        raise ValueError('Arguments are not supported.')
+    request = json.loads(sys.stdin.buffer.read(8192))
+    operation = request.get('operation')
+    with (ROOT / 'operations.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if operation == 'list':
+            result = [status(p) for p in ROOT.iterdir() if p.is_dir() and re.fullmatch(r'[a-f0-9]{32}', p.name) and (p / 'status.json').exists()]
+            print(json.dumps(sorted(result, key=lambda item: item['createdAt'], reverse=True)))
+        elif operation == 'create':
+            password = request.get('password', '')
+            if not isinstance(password, str) or not 14 <= len(password) <= 256 or any(c in password for c in '\r\n\0'):
+                raise ValueError('Use a password of 14?256 characters without line breaks.')
+            existing = [p for p in ROOT.iterdir() if p.is_dir() and (p / 'status.json').exists()]
+            if any(status(p)['state'] in ('Queued', 'Running') for p in existing):
+                raise ValueError('An export is already running.')
+            if len(existing) >= 3:
+                raise ValueError('Keep at most three exports. Delete an old export first.')
+            if shutil.disk_usage(ROOT).free < 3 * 1024**3:
+                raise ValueError('At least 3 GB of free disk space is required to start.')
+            job = job_path(uuid.uuid4().hex)
+            job.mkdir(mode=0o700)
+            (job / 'created').write_text(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+            (job / 'password').write_text(password)
+            save(job, 'Queued', 'Waiting for export worker.')
+            run = subprocess.run(['systemd-run', '--quiet', '--collect', '--unit=vps-panel-snapshot-' + job.name,
+                                  '--property=RuntimeMaxSec=6h', '--property=UMask=0077', SELF, '--worker', job.name], capture_output=True)
+            if run.returncode:
+                (job / 'password').unlink(missing_ok=True)
+                save(job, 'Failed', 'Could not start the export worker.')
+            print((job / 'status.json').read_text())
+        elif operation in ('download', 'delete'):
+            job = job_path(request.get('id'))
+            info = status(job)
+            if operation == 'download':
+                if info['state'] != 'Ready':
+                    raise ValueError('Export is not ready.')
+                with (job / 'rootfs.tar.gz.gpg').open('rb') as source:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    shutil.copyfileobj(source, sys.stdout.buffer, 1024 * 1024)
+            else:
+                if info['state'] in ('Running', 'Queued'):
+                    raise ValueError('Wait for the export to finish before deleting it.')
+                shutil.rmtree(job)
+                print('{}')
+        else:
+            raise ValueError('Unsupported operation.')
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        # No raw OS paths, request data or secrets are returned.
+        print(json.dumps({'error': str(error) if isinstance(error, ValueError) else 'Snapshot operation failed. Verify helper installation and permissions.'}), file=sys.stderr)
+        sys.exit(1)

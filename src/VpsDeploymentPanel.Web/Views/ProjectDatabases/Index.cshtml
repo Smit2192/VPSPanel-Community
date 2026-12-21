@@ -1,0 +1,46 @@
+@model VpsDeploymentPanel.Web.Controllers.ProjectDatabasesView
+@{ ViewData["Title"] = "Databases"; }
+<div class="page-heading"><div><span class="eyebrow">PROJECT / DATABASES</span><h1>@Model.ProjectName</h1><p>Database engines and existing databases on this VPS.</p></div></div>
+@if (Model.Error is not null) { <div class="alert alert-warning" role="alert">@Model.Error</div> }
+@if (Model.RevealedPassword is not null) { <div class="alert alert-warning"><strong>@Model.RevealedDatabase password:</strong> <code>@Model.RevealedPassword</code><p class="mb-0">Copy this value now. Do not place it in source control.</p></div> }
+<section class="panel-card mb-4"><h2>Project databases</h2>
+    @if (Model.Links.Count == 0) { <p class="text-secondary mb-0">No databases linked to this project yet.</p> }
+    else { <div class="table-responsive"><table class="table"><thead><tr><th>Engine</th><th>Database</th><th>Application user</th><th>Status</th><th></th></tr></thead><tbody>
+        @foreach (var link in Model.Links) { <tr><td>@link.Engine</td><td><code>@link.DatabaseName</code></td><td>@(link.Username ?? "Existing credentials")</td><td>@link.State</td><td>
+            @if (link.Managed && link.State == "Ready") { <form asp-action="Reveal" asp-route-id="@Model.ProjectId" method="post"><input type="hidden" name="engine" value="@link.Engine" /><input type="hidden" name="databaseName" value="@link.DatabaseName" /><button type="submit" class="btn btn-sm btn-outline-secondary">Reveal password</button></form> }
+        </td></tr> }
+    </tbody></table></div> }
+</section>
+@foreach (var engine in Model.Engines)
+{
+    <section class="panel-card mb-4"><div class="panel-card-heading"><div><h2>@engine.Engine</h2><p>@(engine.Installed ? engine.Running ? "Running" : "Installed, service stopped" : "Not installed")</p></div></div>
+        @if (engine.SafeMessage is not null) { <p class="text-secondary">@engine.SafeMessage</p> }
+        @if (engine.SetupState is not null) { <p class="text-secondary">Setup: @engine.SetupState</p> }
+        @if (engine.Running && !Model.Links.Any(link => link.Engine == engine.Engine && link.Managed))
+        {
+            <form asp-action="Create" asp-route-id="@Model.ProjectId" method="post" autocomplete="off" class="mb-3">
+                <input type="hidden" name="engine" value="@engine.Engine" />
+                @if (engine.Engine == "MSSQL") { <label for="create-mssql-password" class="form-label">Existing MSSQL administrator password, if this panel did not install it</label><input id="create-mssql-password" name="mssqlAdminPassword" type="password" class="form-control mb-2" maxlength="128" /> }
+                <button type="submit" class="btn btn-primary">Create project @engine.Engine database</button>
+            </form>
+        }
+        @if (!engine.Installed)
+        {
+            <form asp-action="Setup" asp-route-id="@Model.ProjectId" method="post" class="mb-3">
+                <input type="hidden" name="engine" value="@engine.Engine" />
+                @if (engine.Engine == "MSSQL") { <label class="form-check mb-2"><input type="checkbox" name="acceptEula" value="true" class="form-check-input" required /> I accept the Microsoft SQL Server license terms for Developer edition.</label> }
+                <button type="submit" class="btn btn-outline-primary" disabled="@(engine.SetupState == "Installing")">Install @engine.Engine on this VPS</button>
+            </form>
+        }
+        @if (engine.Databases.Count == 0) { <p class="text-secondary mb-0">No accessible application databases were found.</p> }
+        else { <div class="table-responsive"><table class="table"><thead><tr><th>Existing database</th><th></th></tr></thead><tbody>@foreach (var name in engine.Databases) { <tr><td><code>@name</code></td><td>
+            @if (!Model.Links.Any(link => link.Engine == engine.Engine && link.DatabaseName == name)) { <form asp-action="Link" asp-route-id="@Model.ProjectId" method="post" autocomplete="off"><input type="hidden" name="engine" value="@engine.Engine" /><input type="hidden" name="databaseName" value="@name" />@if (engine.Engine == "MSSQL") { <input name="mssqlAdminPassword" type="password" class="form-control form-control-sm d-inline-block" style="max-width: 14rem" placeholder="Admin password" autocomplete="off" /> }<button type="submit" class="btn btn-sm btn-outline-primary">Link to project</button></form> }
+        </td></tr> }</tbody></table></div> }
+    </section>
+}
+<section class="panel-card"><h2>Inspect existing MSSQL databases</h2><p>For an existing local MSSQL installation, enter its administrator password to list databases. The password is used for this request and is not saved.</p>
+    <form asp-action="Inspect" asp-route-id="@Model.ProjectId" method="post" autocomplete="off" class="row g-3">
+        <div class="col-md-7"><label for="mssql-password" class="form-label">MSSQL administrator password</label><input id="mssql-password" name="mssqlAdminPassword" type="password" class="form-control" required maxlength="128" /></div>
+        <div class="col-12"><button class="btn btn-outline-primary" type="submit">Inspect MSSQL</button></div>
+    </form>
+</section>

@@ -1,0 +1,55 @@
+@* Community change: generic deployment examples. *@
+@model VpsDeploymentPanel.Web.ViewModels.ManagedComposeInput
+@{
+    ViewData["Title"] = "Configure Compose stack";
+    var existing = ViewBag.ProfileId is Guid;
+}
+<div class="page-heading">
+    <div><h1>Configure Compose stack</h1><p>Build two Docker images in GitHub Actions and release them together.</p></div>
+    <a asp-action="Index" class="btn btn-outline-secondary">Back to stacks</a>
+</div>
+<form asp-action="Save" asp-route-id="@ViewBag.ProfileId" method="post">
+    <div asp-validation-summary="All" class="text-danger" role="alert"></div>
+    <section class="panel-card mb-3">
+        <div class="row g-3">
+            <div class="col-md-6"><label asp-for="Name" class="form-label">Stack name</label><input asp-for="Name" class="form-control" required /></div>
+            <div class="col-md-6 align-self-end form-check"><input asp-for="Https" class="form-check-input" /><label asp-for="Https" class="form-check-label">Enable HTTPS</label></div>
+        </div>
+        <p class="form-text mt-3 mb-0">Point the two domains at this VPS. <a asp-controller="GitHub" asp-action="Index">Connect both repositories on GitHub</a> before deploying.</p>
+    </section>
+    <div class="row g-3 mb-3">
+        <div class="col-lg-6"><partial name="_ImageFields" for="Api" view-data='new ViewDataDictionary(ViewData) { ["ServiceName"] = "API" }' /></div>
+        <div class="col-lg-6"><partial name="_ImageFields" for="Web" view-data='new ViewDataDictionary(ViewData) { ["ServiceName"] = "Web UI" }' /></div>
+    </div>
+    <section class="panel-card mb-3">
+        <h2>PostgreSQL and files</h2>
+        <div class="row g-3">
+            <div class="col-md-6"><label asp-for="DatabaseName" class="form-label">New PostgreSQL 18 database name</label><input asp-for="DatabaseName" class="form-control" readonly="@existing" placeholder="sampleapp" /><div class="form-text">Leave blank when using an existing external database.</div></div>
+            <div class="col-md-6"><label asp-for="BootstrapSqlPath" class="form-label">Bootstrap SQL path in API repo</label><input asp-for="BootstrapSqlPath" class="form-control" placeholder="deploy/postgres/bootstrap.sql" /><div class="form-text">Optional. The panel reads it from the verified API build commit.</div></div>
+            <div class="col-md-5"><label asp-for="UploadsPath" class="form-label">Uploads directory inside API container</label><input asp-for="UploadsPath" class="form-control" placeholder="/app/files" /></div>
+            <div class="col-md-5"><label asp-for="LogsPath" class="form-label">Logs directory inside API container</label><input asp-for="LogsPath" class="form-control" placeholder="/app/logs" /></div>
+            <div class="col-md-2"><label asp-for="VolumeOwner" class="form-label">Volume owner UID</label><input asp-for="VolumeOwner" type="number" class="form-control" placeholder="1654" /></div>
+        </div>
+        <p class="form-text mt-3 mb-0">The panel creates volumes for paths you enter. Use <code>{{db_host}}</code>, <code>{{db_name}}</code>, <code>{{db_user}}</code> and <code>{{db_password}}</code> in connection strings for a new database. The API and migration task receive separate credentials. Both can use <code>{{signing_key}}</code> and <code>{{master_key}}</code> for the stack's generated keys.</p>
+    </section>
+    <section class="panel-card mb-3">
+        <h2>Database migration</h2>
+        <p class="text-secondary">The migration runs in the new API image after the backup and before the services start. Copy the command and entrypoint from the production Compose service as JSON arrays.</p>
+        <div class="row g-3">
+            <div class="col-md-6"><label asp-for="MigrationCommand" class="form-label">Migration command</label><input asp-for="MigrationCommand" class="form-control font-monospace" /></div>
+            <div class="col-md-6"><label asp-for="MigrationEntrypoint" class="form-label">Migration entrypoint override</label><input asp-for="MigrationEntrypoint" class="form-control font-monospace" /></div>
+            <div class="col-12"><label asp-for="MigrationEnvironment" class="form-label">Migration environment</label><textarea asp-for="MigrationEnvironment" class="form-control font-monospace" rows="3" autocomplete="off" spellcheck="false"></textarea><div class="form-text">Enter the settings the migration needs as KEY=value lines. This task uses its own environment. Saved values are encrypted. Blank updates keep saved values.</div></div>
+        </div>
+    </section>
+    <section class="panel-card mb-3">
+        <h2>First-time application setup</h2>
+        <p class="text-secondary">Optional. Run a task from the API image once after readiness checks. Use this for SampleApp’s console setup.</p>
+        <div class="row g-3">
+            <div class="col-md-6"><label asp-for="SetupCommand" class="form-label">Setup command</label><input asp-for="SetupCommand" class="form-control font-monospace" /></div>
+            <div class="col-md-6"><label asp-for="SetupEntrypoint" class="form-label">Setup entrypoint override</label><input asp-for="SetupEntrypoint" class="form-control font-monospace" /></div>
+            <div class="col-12"><label asp-for="SetupEnvironment" class="form-label">Setup environment</label><textarea asp-for="SetupEnvironment" class="form-control font-monospace" rows="3" autocomplete="off" spellcheck="false"></textarea><div class="form-text">Use KEY=value lines for values such as the initial admin email and password.</div></div>
+        </div>
+    </section>
+    <button class="btn btn-primary" type="submit">Save stack</button>
+</form>
+@section Scripts { <script src="~/js/github-picker.js" asp-append-version="true"></script> }

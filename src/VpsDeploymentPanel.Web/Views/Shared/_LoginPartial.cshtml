@@ -1,0 +1,19 @@
+@using Microsoft.AspNetCore.Identity
+@inject SignInManager<IdentityUser> SignInManager
+@if (SignInManager.IsSignedIn(User))
+{
+    <details class="profile-menu">
+        <summary class="profile-trigger" aria-label="Account menu" title="Account menu">
+            <span class="profile-avatar" aria-hidden="true">@(string.IsNullOrWhiteSpace(User.Identity?.Name) ? "U" : User.Identity.Name[..1].ToUpperInvariant())</span>
+        </summary>
+        <div class="profile-panel">
+            <div class="profile-panel-heading"><strong>Signed in</strong><span>@User.Identity?.Name</span></div>
+            <a asp-area="Identity" asp-page="/Account/Manage/Index">Account settings</a>
+            <form asp-area="Identity" asp-page="/Account/Logout" asp-route-returnUrl="@Url.Action("Index", "Home", new { area = "" })"><button type="submit">Sign out</button></form>
+        </div>
+    </details>
+}
+else
+{
+    <a asp-area="Identity" asp-page="/Account/Login" class="btn btn-sm btn-primary">Login</a>
+}

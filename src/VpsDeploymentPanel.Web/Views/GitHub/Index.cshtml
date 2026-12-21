@@ -1,0 +1,26 @@
+@model VpsDeploymentPanel.Web.Controllers.GitHubConnectionView
+@inject IConfiguration Configuration
+@{ ViewData["Title"] = "GitHub connection"; }
+<div class="page-heading"><div><span class="eyebrow">INTEGRATIONS</span><h1>GitHub connection</h1><p>Connect your GitHub account to select repositories and detect application settings.</p></div><a asp-controller="Projects" asp-action="Create" class="btn btn-outline-primary">New project</a></div>
+<section class="panel-card mb-4"><h2>@(Model.Connected ? $"Connected as {Model.Login}" : "Connect GitHub")</h2>
+@if (!Model.Configured)
+{
+    <div class="alert alert-info">GitHub App setup is required before accounts can connect. Follow the setup instructions below; manual repository URL entry remains available.</div>
+}
+else
+{
+    @if (Model.Expired) { <p class="text-secondary">The access token has expired. The next API request will attempt refresh; reconnect if GitHub asks you to authorize again.</p> }
+    <div class="d-flex gap-2 flex-wrap"><form asp-action="Connect" method="post"><button class="btn btn-primary">@(Model.Connected ? "Reconnect GitHub" : "Connect GitHub")</button></form>
+    <a href="@Model.InstallUrl" target="_blank" rel="noopener noreferrer" class="btn btn-outline-primary">Choose repositories on GitHub</a>
+    @if (Model.Connected) { <form asp-action="Disconnect" method="post"><button class="btn btn-outline-danger">Disconnect</button></form> }</div>
+    <p class="form-text mt-3">Connections belong to your panel account. Install the App on the selected repositories, then return to the wizard and refresh the connection.</p>
+}
+</section>
+<section class="panel-card"><h2>First-time GitHub App setup</h2><ol class="mt-3">
+<li class="mb-2">Open <a href="https://github.com/settings/apps/new" target="_blank" rel="noopener noreferrer">Register a GitHub App</a>. Give it a unique name and your panel's homepage URL.</li>
+<li class="mb-2">Set the <strong>Callback URL</strong> to <code>@(string.IsNullOrEmpty(Model.CallbackUrl) ? "https://YOUR-PANEL-HOST/GitHub/Callback" : Model.CallbackUrl)</code>. For this local WSL panel use <code>https://localhost:5443/GitHub/Callback</code>.</li>
+@if (Configuration.GetValue<bool>("Deployment:ServerBuild")) { <li class="mb-2">For VPS builds, grant <strong>Contents: Read-only</strong> on selected repositories. Metadata read access is included. Keep user token expiration enabled; no webhook is required because the panel checks branches for new commits.</li> }
+else { <li class="mb-2">For repository import only, set <strong>Contents: Read-only</strong>. For one-click deployment, set <strong>Contents, Workflows and Actions: Read &amp; write</strong>, then approve the installation permission update. Metadata read access is included. Keep user token expiration enabled; no webhook is required.</li> }
+<li class="mb-2">Copy the App's <strong>Client ID</strong> and generate a <strong>Client secret</strong>. Configure the server environment with <code>GitHub__ClientId</code>, <code>GitHub__ClientSecret</code>, <code>GitHub__AppSlug</code> and <code>GitHub__CallbackUrl</code>. The slug is the name in <code>github.com/apps/your-app-slug</code>.</li>
+<li>Restart the panel. Connect your GitHub account here and install the App using <strong>Only select repositories</strong>.</li>
+</ol><p class="form-text mb-0">Keep Client secrets out of source control. The detailed setup and WSL configuration instructions are in Docs/GitHubIntegration.md. This phase reads repository metadata and files; it does not create workflows or deploy code automatically.</p></section>

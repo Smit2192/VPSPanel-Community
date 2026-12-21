@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Bounded, read-only project journal access; stdin never contains commands or paths."""
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+
+def service_statuses(key):
+    services = []
+    for index in (1, 2):
+        service = f'vps-panel-{key}-{index}.service'
+        result = subprocess.run(['/bin/systemctl', 'show', service, '--property=ActiveState,SubState,MainPID,NRestarts', '--value'], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        values = result.stdout.splitlines()
+        if result.returncode != 0 or len(values) < 4:
+            services.append({'serviceName': service, 'status': 'missing', 'processId': None, 'restartCount': None, 'safeDetails': 'The generated systemd unit does not exist. Redeploy the project to create it.'})
+            continue
+        active, sub_state, pid, restarts = values[:4]
+        services.append({'serviceName': service, 'status': active + ('/' + sub_state if sub_state else ''), 'processId': int(pid) if pid.isdigit() and int(pid) > 0 else None, 'restartCount': int(restarts) if restarts.isdigit() else None, 'safeDetails': None})
+    return services
+
+
+def collect(req):
+    key = req.get('projectKey', '')
+    project_id = req.get('projectId', '')
+    if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?', key) or not re.fullmatch(r'[0-9a-fA-F-]{36}', project_id):
+        raise ValueError('Invalid project identifier')
+    site = Path('/etc/nginx/sites-available') / ('vps-panel-' + key + '.conf')
+    # Confirm the trusted root-created project mapping before reading any unit.
+    metadata = site.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        raise ValueError('Untrusted project mapping')
+    if site.open().readline().strip() != '# Managed by VPS Panel: ' + project_id:
+        raise ValueError('Project mapping mismatch')
+    units = ['vps-panel-' + key + '-1.service', 'vps-panel-' + key + '-2.service', 'vps-panel-deploy@' + key + '.service']
+    args = ['/usr/bin/journalctl', '--no-pager', '--output=json', '--lines=200', '--since=1 hour ago']
+    for unit in units:
+        args += ['--unit', unit]
+    # Stream stdout through a bounded reader; never buffer the entire journal.
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        entries = []
+        total = 0
+        try:
+            for _ in range(200):
+                line = process.stdout.readline(65537)
+                total += len(line)
+                if not line or total > 524288 or len(line) > 65536:
+                    break
+                row = json.loads(line)
+                message = str(row.get('MESSAGE', ''))[:4096]
+                message = re.sub(r'(?i)((?:password|passwd|secret|token|api[_-]?key|authorization|cookie)[\w-]*[\s:=]+)[^\s,;]+', r'\1[REDACTED]', message)
+                entries.append({'cursor': row.get('__CURSOR', ''), 'timestamp': row.get('__REALTIME_TIMESTAMP', ''), 'source': row.get('_SYSTEMD_UNIT', ''), 'message': message})
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+    return {'available': True, 'message': None, 'entries': entries, 'services': service_statuses(key)}
+
+
+if __name__ == '__main__':
+    try:
+        if os.geteuid() != 0:
+            raise ValueError('Root helper required')
+        raw = sys.stdin.buffer.read(4097)
+        if len(raw) > 4096:
+            raise ValueError('Request too large')
+        result = collect(json.loads(raw))
+    except Exception:
+        result = {'available': False, 'message': 'Project journal unavailable. Reinstall the monitoring helper and confirm this project was provisioned by this panel.', 'entries': []}
+    print(json.dumps(result))

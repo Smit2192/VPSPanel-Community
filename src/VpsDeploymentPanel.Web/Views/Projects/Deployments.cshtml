@@ -1,0 +1,42 @@
+@model VpsDeploymentPanel.Web.ViewModels.ProjectDeploymentsView
+@{ ViewData["Title"] = "Deployments"; var repositoryLink = Model.Project.RepositoryUrl.TrimEnd('/'); if (repositoryLink.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) repositoryLink = repositoryLink[..^4]; }
+<div class="page-heading"><div><span class="eyebrow">PROJECT / DEPLOYMENTS</span><h1>@Model.Project.Name</h1><p>Server setup → GitHub build → artifact download → activation.</p></div><a asp-controller="Deployment" asp-action="Index" asp-route-id="@Model.Project.Id" class="btn btn-primary">Deploy application</a></div>
+@if (!Model.ProvisioningEnabled) { <div class="alert alert-info">Background provisioning is disabled. @(Model.DeploymentEnabled ? "Deploy application prepares this project on demand, then builds and deploys it." : "A queued setup job does not build or deploy code. Open Deploy application to complete setup.")</div> }
+<p>@if (!Model.Project.UsesComponentRepositories) { <a href="@(repositoryLink + "/actions")" target="_blank" rel="noopener noreferrer">Open GitHub build logs</a> <span>·</span> <a asp-action="CiCd" asp-route-id="@Model.Project.Id">Manual FTPS workflow</a> }
+@if (Model.LocalOnly) { <span> · Local preview: <a href="http://@(Model.Project.Key).localhost" target="_blank" rel="noopener">http://@(Model.Project.Key).localhost</a></span> }</p>
+<section class="panel-card mb-4" id="deployment-progress" data-pending="@(Model.Releases.Any(release => VpsDeploymentPanel.Web.Services.ArtifactDeploymentWorker.PendingStatuses.Contains(release.Status)) ? "true" : "false")"><h2>Releases</h2><div class="table-responsive"><table class="table"><thead><tr><th>Release</th><th>Commit</th><th>Status</th><th>Details</th><th>Created (UTC)</th></tr></thead><tbody>
+@foreach (var release in Model.Releases)
+{
+    var component = Model.Project.Components.SingleOrDefault(item => item.Id == release.ComponentId);
+    <tr>
+        <td>
+            @if (Model.Project.UsesComponentRepositories) { <strong class="d-block">@(component?.Name ?? "Project-wide release")</strong> }
+            <a asp-controller="Deployment" asp-action="Logs" asp-route-id="@Model.Project.Id" asp-route-releaseId="@release.Id">@release.ReleaseId</a>
+            @(release.IsActive && (!Model.Project.UsesComponentRepositories || component is not null) ? "(active)" : "")
+        </td>
+        <td><code>@release.CommitSha</code></td><td>@release.Status</td>
+        <td>
+            @release.FailureDetails
+            @if (release.Status == "Failed" && (!Model.Project.UsesComponentRepositories || component is not null))
+            {
+                <form asp-controller="Deployment" asp-action="Retry" asp-route-id="@Model.Project.Id" asp-route-releaseId="@release.Id" method="post"><button class="btn btn-sm btn-outline-primary">Retry current branch</button></form>
+            }
+            @if (component is not null && release.Status == "Deployed" && !release.IsActive)
+            {
+                <form asp-controller="Deployment" asp-action="Rollback" asp-route-id="@Model.Project.Id" asp-route-releaseId="@release.Id" method="post"><button class="btn btn-sm btn-outline-primary">Roll back @component.Name</button></form>
+            }
+        </td>
+        <td>@release.CreatedAt.UtcDateTime.ToString("g")</td>
+    </tr>
+}
+@if (Model.Releases.Count == 0) { <tr><td colspan="5">No releases recorded yet. Choose Deploy application to build and activate your code.</td></tr> }
+</tbody></table></div></section>
+@section Scripts { <script src="~/js/deployment-progress.js" asp-append-version="true"></script> }
+<section class="panel-card mb-4" id="deployment-events"><h2>Deployment events</h2><div class="table-responsive"><table class="table"><thead><tr><th>Time (UTC)</th><th>Stage</th><th>Outcome</th><th>Details</th></tr></thead><tbody>
+@foreach (var item in Model.History) { <tr><td>@item.OccurredAt.UtcDateTime.ToString("g")</td><td>@item.Stage</td><td>@item.Outcome</td><td>@item.SafeDetails</td></tr> }
+@if (Model.History.Count == 0) { <tr><td colspan="4">No deployment events recorded.</td></tr> }
+</tbody></table></div></section>
+<section class="panel-card" id="deployment-jobs"><h2>Server setup jobs</h2><div class="table-responsive"><table class="table"><thead><tr><th>Created (UTC)</th><th>Status</th><th>Stage</th><th>Details</th></tr></thead><tbody>
+@foreach (var job in Model.Jobs) { <tr><td>@job.CreatedAt.UtcDateTime.ToString("g")</td><td>@job.Status</td><td>@job.Stage</td><td>@(job.FailureDetails ?? "—")</td></tr> }
+@if (Model.Jobs.Count == 0) { <tr><td colspan="4">No server setup jobs recorded.</td></tr> }
+</tbody></table></div></section>

@@ -1,0 +1,6 @@
+*.sh text eol=lf
+*.py text eol=lf
+scripts/vps-panel-helper text eol=lf
+scripts/vps-panel-snapshot-helper text eol=lf
+
+scripts/vps-panel-monitoring-helper text eol=lf

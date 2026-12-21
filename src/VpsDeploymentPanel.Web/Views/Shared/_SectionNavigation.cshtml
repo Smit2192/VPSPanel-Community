@@ -1,0 +1,65 @@
+@{
+    var controller = ViewContext.RouteData.Values["controller"]?.ToString();
+    var action = ViewContext.RouteData.Values["action"]?.ToString();
+    var admin = User.IsInRole("Administrators");
+    var links = new List<(string Controller, string Action, string Label)>();
+    var sectionTitle = "";
+    if (admin && (controller == "Monitoring" || controller == "ExistingSites"))
+    {
+        sectionTitle = "Monitoring";
+        links.Add(("Monitoring", "System", "System health"));
+        links.Add(("Monitoring", "Alerts", "Alerts"));
+        links.Add(("ExistingSites", "Index", "Existing sites"));
+        links.Add(("Monitoring", "Settings", "Collector settings"));
+        links.Add(("Notifications", "Index", "Email delivery"));
+    }
+    else if (admin && (controller == "Notifications" || controller == "Backups" || controller is "SslManager" or "Users" or "PanelSettings"))
+    {
+        sectionTitle = "Administration";
+        links.Add(("SslManager", "Index", "SSL Manager"));
+        links.Add(("Users", "Index", "Users & access"));
+        links.Add(("PanelSettings", "Index", "Settings"));
+        links.Add(("Notifications", "Index", "Email alerts"));
+        links.Add(("Backups", "Index", "Backup & recovery"));
+        links.Add(("Monitoring", "Settings", "Monitoring settings"));
+    }
+    else if (controller == "Projects" || controller == "ProjectImport" || controller == "Deployment")
+    {
+        sectionTitle = "Projects";
+        links.Add(("Projects", "Index", "All projects"));
+        if (admin)
+        {
+            links.Add(("Projects", "Create", "New project"));
+            links.Add(("ProjectImport", "Index", "Import configuration"));
+        }
+    }
+}
+@if (links.Count > 0)
+{
+    <nav class="section-nav" aria-label="@(sectionTitle) navigation">
+        <span class="section-nav-title">@sectionTitle</span>
+        <div class="section-nav-links">
+        @foreach (var link in links)
+        {
+            var active = controller == link.Controller && (action == link.Action || link.Controller == "ProjectImport");
+            var icon = (link.Controller, link.Action) switch
+            {
+                ("Monitoring", "System") => "monitoring",
+                ("Monitoring", "Alerts") => "alerts",
+                ("Monitoring", _) => "settings",
+                ("ExistingSites", _) => "projects",
+                ("Notifications", _) => "email",
+                ("SslManager", _) => "ssl",
+                ("Users", _) => "access",
+                ("PanelSettings", _) => "settings",
+                ("Backups", _) => "backups",
+                ("Projects", "Create") => "add",
+                ("Projects", _) => "projects",
+                ("ProjectImport", _) => "import",
+                _ => "overview"
+            };
+            <a asp-controller="@link.Controller" asp-action="@link.Action" class="section-nav-link @(active ? "active" : "")" aria-current="@(active ? "page" : null)"><partial name="_MenuIcon" model="icon" />@link.Label</a>
+        }
+        </div>
+    </nav>
+}

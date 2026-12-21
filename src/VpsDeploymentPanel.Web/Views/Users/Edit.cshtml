@@ -1,0 +1,23 @@
+@model UserAccessInput
+@{ var editing = ViewBag.UserId is string; ViewData["Title"] = editing ? "Manage user access" : "Create user"; }
+<div class="page-heading"><div><span class="eyebrow">ADMINISTRATION / USERS</span><h1>@ViewData["Title"]</h1><p>Full access includes all projects, credentials, server operations, backups and user management.</p></div><a asp-action="Index" class="btn btn-outline-secondary">Back to users</a></div>
+<section class="panel-card">
+<form asp-action="@(editing ? "Edit" : "Create")" asp-route-id="@ViewBag.UserId" method="post" autocomplete="off">
+    <div asp-validation-summary="All" class="text-danger" role="alert"></div>
+    <div class="row g-3 mb-4">
+        <div class="col-md-6"><label class="form-label" asp-for="Email"></label><input class="form-control" asp-for="Email" readonly="@editing" autocomplete="off" /><span asp-validation-for="Email" class="text-danger"></span></div>
+        <div class="col-md-6"><label class="form-label" asp-for="Password">@(editing ? "New password (optional)" : "Initial password")</label><input class="form-control" asp-for="Password" autocomplete="new-password" /><div class="form-text">At least 14 characters, including uppercase, lowercase, a number and a symbol. @(editing ? "Leave blank to keep the current password." : "Share securely with the user.")</div></div>
+    </div>
+    <div class="form-check mb-3"><input class="form-check-input" asp-for="Enabled" /><label class="form-check-label" asp-for="Enabled">Allow this user to sign in</label></div>
+    <div class="form-check mb-3"><input class="form-check-input" asp-for="FullAccess" aria-describedby="access-help" /><label class="form-check-label" asp-for="FullAccess"></label></div>
+    <p id="access-help" class="text-secondary">Without full access, users can view only the selected projects and their health and alerts. They cannot change deployments, reveal credentials, or manage the server.</p>
+    <fieldset class="mb-4"><legend class="h5">Selected projects</legend><p class="form-text">These selections apply when full administrator access is off. No selection means no project access.</p>
+    @foreach (var project in Model.AvailableProjects)
+    {
+        <div class="form-check mb-2"><input class="form-check-input" type="checkbox" name="ProjectIds" value="@project.Id" id="project-@project.Id" checked="@Model.ProjectIds.Contains(project.Id)" /><label class="form-check-label" for="project-@project.Id">@project.Name <span class="text-secondary">(@project.Domain)</span></label></div>
+    }
+    @if (Model.AvailableProjects.Count == 0) { <p>No projects yet. You can assign projects later.</p> }
+    </fieldset>
+    <button class="btn btn-primary">@(editing ? "Save access" : "Create user")</button>
+</form>
+</section>
