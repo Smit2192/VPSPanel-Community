@@ -1,8 +1,39 @@
 # VPSPanel Community
 
-Manage Linux deployments from a self-hosted ASP.NET Core dashboard. Configure projects, generate GitHub Actions workflows, queue deployments and monitor services. The web application uses SQL Server. Privileged operations use separate Linux helpers.
+**Deploy from GitHub to a Linux VPS and monitor the result from one self-hosted dashboard.**
 
-**Preview release** · [Operations](Docs/ProductionOperations.md) · [GitHub integration](Docs/GitHubIntegration.md) · [Backups](Docs/BackupAndNotifications.md) · [Apache 2.0](LICENSE)
+[![Community checks](https://github.com/Smit2192/VPSPanel-Community/actions/workflows/checks.yml/badge.svg)](https://github.com/Smit2192/VPSPanel-Community/actions/workflows/checks.yml) · [Apache 2.0](LICENSE) · **Preview** · .NET 10 · SQL Server
+
+[Try the walkthrough](#one-minute-tour) · [Install](#install-from-source) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Report a problem](https://github.com/Smit2192/VPSPanel-Community/issues/new/choose)
+
+## One-minute tour
+
+Follow a fictional deployment of **Orchard API**. Expand each step to see what to check. This example uses sample data and makes no changes to a server.
+
+<details>
+<summary>01 · Configure the project</summary>
+
+Choose a repository and branch in the [project wizard](Docs/ProjectWizard.md). Give the API its own service name, route and port. For this example the public health URL is `https://api.example.org/health`.
+
+</details>
+
+<details>
+<summary>02 · Follow a deployment</summary>
+
+Review the workflow in the project’s CI/CD page. With the [GitHub integration](Docs/GitHubIntegration.md) configured, **Deploy application** starts a build. Follow the artifact from Actions to activation in the [deployment guide](Docs/OneClickDeployment.md).
+
+</details>
+
+<details>
+<summary>03 · Investigate a failed health check</summary>
+
+Suppose the build passes but the API returns HTTP 503. Open project monitoring, compare the deployment time with the first failed probe, then inspect the service logs if the collector is installed. The panel’s own `/healthz` only checks panel liveness.
+
+</details>
+
+**New here?** [Pick a beginner task](https://github.com/Smit2192/VPSPanel-Community/issues?q=is%3Aopen+label%3A%22good+first+issue%22) or tell us which setup step was unclear. No VPS is needed for documentation contributions.
+
+[Operations](Docs/ProductionOperations.md) · [Backup and recovery](Docs/BackupAndNotifications.md) · [Preview notes](CHANGELOG.md)
 
 ## Install from source
 
@@ -119,13 +150,9 @@ The helper configures per-domain TLS with Certbot. Point each domain to this VPS
 
 The migrations target SQL Server and the latest model snapshot matches the current model. The monitoring collector has been compiled but not run on an Ubuntu VPS or against a live SQL Server. PostgreSQL storage is not configured in this repository; the monitoring tables use its existing SQL Server provider.
 
-
-
-
-
 ## Install the panel on a fresh VPS
 
-Publish the web project for Linux, upload the complete publish folder to a Debian or Ubuntu VPS, then run `sudo bash install-panel.sh` from that folder. The installer asks for the SQL Server connection string, initial administrator email and password, and the public IPv4 address. It installs Nginx, vsftpd and required runtime packages, creates a systemd service, configures Nginx as the default site, and stores secrets in `/etc/vps-deployment-panel/panel.env`. Choose a self-signed certificate, a Let?s Encrypt domain certificate, or a short-lived Let?s Encrypt IP certificate for the panel. Keep a copy of `panel.env` and its encryption key when updating or restoring the database.
+Publish the web project for Linux, upload the complete publish folder to a Debian or Ubuntu VPS, then run `sudo bash install-panel.sh` from that folder. The installer asks for the SQL Server connection string, initial administrator email and password, and the public IPv4 address. It installs Nginx, vsftpd and required runtime packages, creates a systemd service, configures Nginx as the default site, and stores secrets in `/etc/vps-deployment-panel/panel.env`. Choose a self-signed certificate, a Let’s Encrypt domain certificate, or a short-lived Let’s Encrypt IP certificate for the panel. Keep a copy of `panel.env` and its encryption key when updating or restoring the database.
 
 In Visual Studio publish settings, select Linux x64 and .NET 10 framework-dependent. Upload every published file, including `install-panel.sh` and `vps-panel-helper`, then run the installer as root. On installation and upgrade, it applies SQL Server migrations from the staged release before replacing the live assemblies. It uses the connection in `panel.env`, and the database login needs permission to apply schema changes.
 
