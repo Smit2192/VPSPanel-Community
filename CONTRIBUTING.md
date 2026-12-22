@@ -2,6 +2,8 @@
 
 [Pick a small task](https://github.com/Smit2192/VPSPanel-Community/issues?q=is%3Aopen+label%3A%22good+first+issue%22) and comment with your plan. A documentation fix can start entirely in GitHub. Edit the file in your fork, preview it and open a pull request against main.
 
+Read the [documentation hub](Docs/README.md), [code of conduct](CODE_OF_CONDUCT.md), and [security policy](SECURITY.md) before contributing.
+
 ## Working locally
 
 Fork the repository, clone your fork and create a focused branch.

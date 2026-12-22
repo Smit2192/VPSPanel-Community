@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add a documentation hub, clear community branding, contributor conduct and responsible vulnerability reporting guidance.
+- Check community documentation and common private-file naming patterns alongside the existing build checks.
+
 - Configure Linux projects, generate GitHub Actions workflows and inspect deployment history.
 - Review host metrics, project probes and alerts. Project logs require a separate collector.
 - Build from source with the staged installer and confirm before host changes.

@@ -1,10 +1,16 @@
+<p align="center">
+  <img src="Docs/assets/vpspanel-banner.svg" alt="VPSPanel Community — deploy from GitHub, operate on Linux" width="100%">
+</p>
+
 # VPSPanel Community
 
 **Deploy from GitHub to a Linux VPS and monitor the result from one self-hosted dashboard.**
 
 [![Community checks](https://github.com/Smit2192/VPSPanel-Community/actions/workflows/checks.yml/badge.svg)](https://github.com/Smit2192/VPSPanel-Community/actions/workflows/checks.yml) · [Apache 2.0](LICENSE) · **Preview** · .NET 10 · SQL Server
 
-[Try the walkthrough](#one-minute-tour) · [Install](#install-from-source) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Report a problem](https://github.com/Smit2192/VPSPanel-Community/issues/new/choose)
+[Documentation](Docs/README.md) · [Try the walkthrough](#one-minute-tour) · [Install](#install-from-source) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Report a problem](https://github.com/Smit2192/VPSPanel-Community/issues/new/choose)
+
+> **Community preview:** evaluate on an isolated Debian or Ubuntu VM first. Review the [security policy](SECURITY.md), [verification status](#verification-status), and [roadmap](ROADMAP.md) before considering production use.
 
 ## One-minute tour
 
